@@ -1,0 +1,8 @@
+{
+  "appId": "com.piercebull93.simurelay",
+  "appName": "SimuRelay",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  }
+}
