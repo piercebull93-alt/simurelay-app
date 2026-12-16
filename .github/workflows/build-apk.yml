@@ -24,10 +24,16 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Install dependencies and add Android
+      - name: Install dependencies and sync Android
         run: |
           npm install
-          npx cap add android
+          if [ -f index.html ] && [ -f simulator.js ] && [ -f style.css ] && [ -d www ]; then
+            cp -f index.html simulator.js style.css www/
+          fi
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+          npx cap sync android
 
       - name: Build Debug APK
         run: |
