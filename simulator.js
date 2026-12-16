@@ -2014,7 +2014,54 @@ function applyLoadedSchema(parsed, labelText) {
   return true;
 }
 
-function saveSchemaToStorageAndFile() {
+function sanitizeSchemaFileName(rawName) {
+  const cleaned = String(rawName || "")
+    .trim()
+    .replace(/[\\/:*?"<>|]+/g, "-")
+    .replace(/\s+/g, "-");
+  const base = cleaned || "simurelay-skema";
+  return base.toLowerCase().endsWith(".json") ? base : `${base}.json`;
+}
+
+async function tryWriteToAndroidDownload(fileName, rawJson) {
+  try {
+    const cap = window.Capacitor;
+    const fsPlugin = cap && cap.Plugins && cap.Plugins.Filesystem;
+    if (!fsPlugin || typeof fsPlugin.writeFile !== "function") return false;
+
+    const base64Data = btoa(unescape(encodeURIComponent(rawJson)));
+    const targets = [
+      { path: `Download/${fileName}`, directory: "EXTERNAL_STORAGE" },
+      { path: fileName, directory: "DOCUMENTS" }
+    ];
+
+    for (const t of targets) {
+      try {
+        if (typeof fsPlugin.requestPermissions === "function") {
+          try { await fsPlugin.requestPermissions(); } catch (e) {}
+        }
+        await fsPlugin.writeFile({
+          path: t.path,
+          data: base64Data,
+          directory: t.directory,
+          recursive: true
+        });
+        return t.path;
+      } catch (e) {}
+    }
+  } catch (e) {}
+  return false;
+}
+
+async function saveSchemaToStorageAndFile() {
+  const defaultBase = "simurelay-skema";
+  const inputName = window.prompt("Beri nama file skema (.json otomatis ditambahkan):", defaultBase);
+  if (inputName === null) {
+    setStatus("Penyimpanan dibatalkan");
+    return;
+  }
+
+  const fileName = sanitizeSchemaFileName(inputName);
   const rawJson = JSON.stringify(state, null, 2);
   let savedLocal = false;
   let downloaded = false;
@@ -2024,12 +2071,14 @@ function saveSchemaToStorageAndFile() {
     savedLocal = true;
   } catch (e) {}
 
+  const fsSavedPath = await tryWriteToAndroidDownload(fileName, rawJson);
+
   try {
     const blob = new Blob([rawJson], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "simurelay-skema.json";
+    a.download = fileName;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -2041,13 +2090,15 @@ function saveSchemaToStorageAndFile() {
     navigator.clipboard.writeText(rawJson).catch(() => {});
   }
 
-  if (savedLocal && downloaded) {
-    setStatus("Tersimpan ke lokal & file JSON (JSON juga disalin ke clipboard)");
+  if (fsSavedPath) {
+    setStatus(`Tersimpan: ${fsSavedPath} & lokal`);
+  } else if (savedLocal && downloaded) {
+    setStatus(`Tersimpan ke lokal & unduh ${fileName}`);
   } else if (savedLocal) {
-    setStatus("Tersimpan ke lokal (unduh file diblokir WebView, JSON disalin)");
+    setStatus(`Tersimpan ke lokal (${fileName} disalin ke clipboard)`);
   } else {
-    const pasted = window.prompt("Penyimpanan lokal/file diblokir. Salin teks JSON skema berikut:", rawJson);
-    if (pasted !== null) setStatus("JSON skema ditampilkan untuk disalin");
+    window.prompt("Salin teks JSON skema berikut:", rawJson);
+    setStatus("JSON skema ditampilkan untuk disalin");
   }
 }
 
