@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Simulator Skema Kontrol Industri</title>
+  <title>SIMULOGIC</title>
   <link rel="stylesheet" href="style.css?v=20261123c" />
 </head>
 <body>
@@ -29,8 +29,9 @@
         <button id="menu-clear-wires">Hapus Semua Kabel</button>
         <button id="menu-clear-all">Bersihkan Kanvas</button>
         <button id="menu-save-json">Simpan Skema (JSON)</button>
-        <button id="menu-load-json">Muat Skema (JSON)</button>
-        <input id="file-json-input" type="file" accept=".json,application/json" class="hidden" />
+        <button id="menu-load-json">Buka Skema (JSON)</button>
+        <button id="menu-load-local">Muat Skema Tersimpan (Lokal)</button>
+        <input id="file-json-input" type="file" accept="*/*" class="hidden" />
       </div>
     </aside>
 
@@ -86,7 +87,10 @@
         <details class="lib-group" open>
           <summary>⚙️ Motor</summary>
           <div class="lib-group-items">
-            <button data-type="MOTOR_3P" data-label="MOTOR -M">Motor 3 Phase (M 3~)</button>
+            <button data-type="MOTOR_3P" data-label="MOTOR -M">Motor Star Delta</button>
+            <button data-type="MOTOR_3P_STD" data-label="MOTOR -M">Motor 3 Phase / Motor Biasa</button>
+            <button data-type="MOTOR_1P" data-label="MOTOR -M">Motor 1 Phase (M 1~)</button>
+            <button data-type="BELL_1P" data-label="BELL -H">Bel Listrik 1 Phase</button>
           </div>
         </details>
 
@@ -140,7 +144,7 @@
         </select>
         <input id="edit-pin-top" type="text" maxlength="4" class="hidden" placeholder="Atas (13)" title="Nomor terminal atas" />
         <input id="edit-pin-bot" type="text" maxlength="4" class="hidden" placeholder="Bawah (14)" title="Nomor terminal bawah" />
-        <input id="edit-delay-input" type="number" min="1" max="120" step="1" class="hidden" placeholder="Detik" title="Waktu timer (detik)" />
+        <input id="edit-delay-input" type="number" min="0.1" max="120" step="0.1" class="hidden" placeholder="Waktu (detik)" title="waktu timer (detik)" />
         <button id="btn-save-edit" class="btn-save">Simpan</button>
         <button id="btn-delete-comp" class="btn-delete">Hapus</button>
         <button id="btn-delete-wire" class="btn-delete hidden">Hapus Kabel</button>
@@ -148,6 +152,6 @@
     </section>
   </div>
 
-  <script src="simulator.js?v=20261124-1500"></script>
+  <script src="simulator.js?v=20261216-1"></script>
 </body>
 </html>
