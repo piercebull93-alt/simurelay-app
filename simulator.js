@@ -2024,33 +2024,48 @@ function sanitizeSchemaFileName(rawName) {
 }
 
 async function tryWriteToAndroidDownload(fileName, rawJson) {
+  let lastErr = "";
   try {
     const cap = window.Capacitor;
     const fsPlugin = cap && cap.Plugins && cap.Plugins.Filesystem;
-    if (!fsPlugin || typeof fsPlugin.writeFile !== "function") return false;
+    if (!fsPlugin || typeof fsPlugin.writeFile !== "function") {
+      return { ok: false, reason: "Plugin Filesystem tidak tersedia" };
+    }
+
+    if (typeof fsPlugin.checkPermissions === "function" && typeof fsPlugin.requestPermissions === "function") {
+      try {
+        const perm = await fsPlugin.checkPermissions();
+        if (perm && perm.publicStorage !== "granted") {
+          await fsPlugin.requestPermissions();
+        }
+      } catch (e) {}
+    }
 
     const base64Data = btoa(unescape(encodeURIComponent(rawJson)));
     const targets = [
-      { path: `Download/${fileName}`, directory: "EXTERNAL_STORAGE" },
-      { path: fileName, directory: "DOCUMENTS" }
+      { path: `Download/${fileName}`, directory: "EXTERNAL_STORAGE", label: `Download/${fileName}` },
+      { path: `Downloads/${fileName}`, directory: "EXTERNAL_STORAGE", label: `Downloads/${fileName}` },
+      { path: `Download/${fileName}`, directory: "DOCUMENTS", label: `Documents/Download/${fileName}` },
+      { path: fileName, directory: "DOCUMENTS", label: `Documents/${fileName}` }
     ];
 
     for (const t of targets) {
       try {
-        if (typeof fsPlugin.requestPermissions === "function") {
-          try { await fsPlugin.requestPermissions(); } catch (e) {}
-        }
         await fsPlugin.writeFile({
           path: t.path,
           data: base64Data,
           directory: t.directory,
           recursive: true
         });
-        return t.path;
-      } catch (e) {}
+        return { ok: true, path: t.label };
+      } catch (e) {
+        lastErr = (e && (e.message || String(e))) || "gagal tulis";
+      }
     }
-  } catch (e) {}
-  return false;
+  } catch (e) {
+    lastErr = (e && (e.message || String(e))) || "error tidak dikenal";
+  }
+  return { ok: false, reason: lastErr };
 }
 
 async function saveSchemaToStorageAndFile() {
@@ -2071,7 +2086,8 @@ async function saveSchemaToStorageAndFile() {
     savedLocal = true;
   } catch (e) {}
 
-  const fsSavedPath = await tryWriteToAndroidDownload(fileName, rawJson);
+  const fsRes = await tryWriteToAndroidDownload(fileName, rawJson);
+  const fsSavedPath = fsRes && fsRes.ok ? fsRes.path : "";
 
   try {
     const blob = new Blob([rawJson], { type: "application/json" });
@@ -2090,12 +2106,13 @@ async function saveSchemaToStorageAndFile() {
     navigator.clipboard.writeText(rawJson).catch(() => {});
   }
 
+  const fsReasonSuffix = !fsSavedPath && fsRes && fsRes.reason ? ` [FS: ${fsRes.reason.slice(0, 60)}]` : "";
   if (fsSavedPath) {
     setStatus(`Tersimpan: ${fsSavedPath} & lokal`);
   } else if (savedLocal && downloaded) {
-    setStatus(`Tersimpan ke lokal & unduh ${fileName}`);
+    setStatus(`Tersimpan ke lokal & unduh ${fileName}${fsReasonSuffix}`);
   } else if (savedLocal) {
-    setStatus(`Tersimpan ke lokal (${fileName} disalin ke clipboard)`);
+    setStatus(`Tersimpan ke lokal (${fileName} disalin ke clipboard)${fsReasonSuffix}`);
   } else {
     window.prompt("Salin teks JSON skema berikut:", rawJson);
     setStatus("JSON skema ditampilkan untuk disalin");
