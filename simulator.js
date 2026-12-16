@@ -1987,35 +1987,111 @@ if (btnDelComp) {
 
 const btnSaveJson = byId("menu-save-json");
 const btnLoadJson = byId("menu-load-json");
+const btnLoadLocal = byId("menu-load-local");
 const btnResetDef = byId("menu-reset-default");
 const btnClearWires = byId("menu-clear-wires");
 const btnClearAllMenu = byId("menu-clear-all");
 const fileJsonInput = byId("file-json-input");
 
+const LOCAL_SAVE_KEY = "simurelay_saved_json";
+
+function applyLoadedSchema(parsed, labelText) {
+  if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.components) || !Array.isArray(parsed.connections)) {
+    setStatus("Format JSON skema tidak valid");
+    return false;
+  }
+  pushHistory();
+  Object.keys(state).forEach((k) => {
+    if (!(k in parsed)) delete state[k];
+  });
+  Object.assign(state, parsed);
+  try { localStorage.setItem(LOCAL_SAVE_KEY, JSON.stringify(state)); } catch (e) {}
+  selectComponent(null);
+  if (typeof render === "function") {
+    try { render(); } catch (e) {}
+  }
+  setStatus(labelText || "Skema berhasil dimuat");
+  return true;
+}
+
+function saveSchemaToStorageAndFile() {
+  const rawJson = JSON.stringify(state, null, 2);
+  let savedLocal = false;
+  let downloaded = false;
+
+  try {
+    localStorage.setItem(LOCAL_SAVE_KEY, rawJson);
+    savedLocal = true;
+  } catch (e) {}
+
+  try {
+    const blob = new Blob([rawJson], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "simurelay-skema.json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    downloaded = true;
+  } catch (e) {}
+
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    navigator.clipboard.writeText(rawJson).catch(() => {});
+  }
+
+  if (savedLocal && downloaded) {
+    setStatus("Tersimpan ke lokal & file JSON (JSON juga disalin ke clipboard)");
+  } else if (savedLocal) {
+    setStatus("Tersimpan ke lokal (unduh file diblokir WebView, JSON disalin)");
+  } else {
+    const pasted = window.prompt("Penyimpanan lokal/file diblokir. Salin teks JSON skema berikut:", rawJson);
+    if (pasted !== null) setStatus("JSON skema ditampilkan untuk disalin");
+  }
+}
+
 if (btnSaveJson) {
   btnSaveJson.addEventListener("click", () => {
-    const rawJson = JSON.stringify(state, null, 2);
-    try { localStorage.setItem("simurelay_saved_json", rawJson); } catch (e) {}
-    try {
-      const blob = new Blob([rawJson], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "simurelay-skema.json";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (e) {}
-    setStatus("Skema disimpan ke lokal & file JSON");
+    saveSchemaToStorageAndFile();
     if (menuPanel) menuPanel.classList.add("hidden");
   });
 }
-if (btnLoadJson) {
-  btnLoadJson.addEventListener("click", () => {
-    if (fileJsonInput) fileJsonInput.click();
+
+if (btnLoadLocal) {
+  btnLoadLocal.addEventListener("click", () => {
+    try {
+      const savedRaw = localStorage.getItem(LOCAL_SAVE_KEY);
+      if (!savedRaw) {
+        setStatus("Belum ada skema tersimpan di lokal");
+        return;
+      }
+      const parsed = JSON.parse(savedRaw);
+      applyLoadedSchema(parsed, "Skema lokal berhasil dibuka");
+    } catch (e) {
+      setStatus("Gagal membuka skema tersimpan lokal");
+    }
+    if (menuPanel) menuPanel.classList.add("hidden");
   });
 }
+
+if (btnLoadJson) {
+  btnLoadJson.addEventListener("click", () => {
+    if (fileJsonInput) {
+      fileJsonInput.click();
+    } else {
+      const manualText = window.prompt("Tempelkan isi JSON skema di sini:");
+      if (manualText) {
+        try {
+          applyLoadedSchema(JSON.parse(manualText), "Skema dari teks JSON dimuat");
+        } catch (e) {
+          setStatus("Teks JSON tidak valid");
+        }
+      }
+    }
+  });
+}
+
 if (fileJsonInput) {
   fileJsonInput.addEventListener("change", (ev) => {
     const f = ev.target.files && ev.target.files[0];
@@ -2024,19 +2100,23 @@ if (fileJsonInput) {
     r.onload = () => {
       try {
         const parsed = JSON.parse(String(r.result || "{}"));
-        if (Array.isArray(parsed.components) && Array.isArray(parsed.connections)) {
-          pushHistory();
-          state = parsed;
-          selectComponent(null);
-          setStatus(`Dimuat: ${f.name}`);
-        }
-      } catch (e) { setStatus("File JSON tidak valid"); }
+        applyLoadedSchema(parsed, `Dimuat: ${f.name}`);
+      } catch (e) {
+        setStatus("File JSON tidak valid");
+      }
       if (menuPanel) menuPanel.classList.add("hidden");
       fileJsonInput.value = "";
     };
     r.readAsText(f);
   });
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    try { localStorage.setItem(LOCAL_SAVE_KEY, JSON.stringify(state)); } catch (e) {}
+  }
+});
+
 if (btnResetDef) {
   btnResetDef.addEventListener("click", () => {
     pushHistory();
