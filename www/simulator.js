@@ -9,6 +9,7 @@ let isPlaying = false;
 let wireMode = false;
 let wireStartId = null;
 let wireStartPort = null; // "top" | "bot"
+let wireStartLane = null; // 0 | 1 | 2 | undefined
 
 function getPortLabel(comp, port) {
   if (!comp) return "";
@@ -30,9 +31,17 @@ function detectLaneFromClick(comp, wx) {
   if (!comp || typeof is3PComp !== "function" || !is3PComp(comp)) return null;
   const cx = comp.x + comp.w / 2;
   const dx = wx - cx;
-  if (dx < -7) return 0; // R
-  if (dx > 7) return 2;  // T
-  return 1;              // S
+  const lanes = typeof THREE_P_LANES !== "undefined" ? THREE_P_LANES : [-26, 0, 26];
+  let bestIdx = 1;
+  let bestDist = Infinity;
+  for (let i = 0; i < lanes.length; i++) {
+    const d = Math.abs(dx - lanes[i]);
+    if (d < bestDist) {
+      bestDist = d;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
 }
 
 function detectPortFromClick(comp, wy) {
@@ -40,7 +49,7 @@ function detectPortFromClick(comp, wy) {
 }
 let selectedId = null;
 let dragId = null;
-    dragConnObj = null;
+let dragConnObj = null;
 let dragOffsetX = 0;
 let dragOffsetY = 0;
 let panActive = false;
@@ -211,18 +220,22 @@ function isConducting(comp, energizedTags, activeTimers) {
   return isContactClosed(comp, energizedTags, activeTimers);
 }
 
-function getLampColorFromLabel(label, fallbackColor) {
-  const txt = String(label || "").toUpperCase();
-  const tokenMatch = txt.match(/(?:^|[-_\s:])([MKH])(?:$|[-_\s:0-9])/);
-  const code = tokenMatch ? tokenMatch[1] : "";
-  if (code === "M") return "#ff5252";
-  if (code === "K") return "#ffd166";
-  if (code === "H") return "#4be07a";
-  return fallbackColor || "#4be07a";
-}
+function getLampColorFromLabel(label, fallbackColor, comp) {
+  const txt = String(label || "").toUpperCase().trim();
 
+  if (fallbackColor && /^#[0-9a-f]{6}$/i.test(String(fallbackColor).trim())) {
+    return fallbackColor.trim();
+  }
+
+  if (/(?:^|[-_\s:])(MERAH|RED|R)(?:$|[-_\s:0-9])/.test(txt)) return "#ff6b6b";
+  if (/(?:^|[-_\s:])(KUNING|YELLOW|Y)(?:$|[-_\s:0-9])/.test(txt)) return "#ffd166";
+  if (/(?:^|[-_\s:])(HIJAU|GREEN|G)(?:$|[-_\s:0-9])/.test(txt)) return "#4be07a";
+  if (/(?:^|[-_\s:])(BIRU|BLUE|B)(?:$|[-_\s:0-9])/.test(txt)) return "#4da6ff";
+
+  return "#4be07a";
+}
 function isLoadComponent(comp) {
-  return comp.type === "COIL" || isTimerCoil(comp.type) || comp.type === "LAMP" || comp.type === "MOTOR_3P";
+  return comp.type === "COIL" || isTimerCoil(comp.type) || comp.type === "LAMP" || comp.type === "MOTOR_3P" || comp.type === "MOTOR_3P_STD" || comp.type === "MOTOR_1P" || comp.type === "BELL_1P";
 }
 
 function getNeutralReachableSet(energizedTags, activeTimers) {
@@ -236,7 +249,10 @@ function getNeutralReachableSet(energizedTags, activeTimers) {
     }
   });
 
-  while (queue.length > 0) {
+  let guard = 0;
+  const maxIter = Math.max(64, (state.components.length + state.connections.length) * 6 + 32);
+  while (queue.length > 0 && guard < maxIter) {
+    guard += 1;
     const currId = queue.shift();
     const curr = state.components.find((x) => x.id === currId);
     if (!curr) continue;
@@ -274,70 +290,377 @@ function evaluateCircuit() {
   });
 
   if (!isPlaying) {
+    if (typeof k1Latched !== "undefined") k1Latched = false;
     return { liveConnections, neutralConnections, energizedTags: new Set(), activeTimers: new Set() };
+  }
+
+  const compById = new Map(state.components.map((c) => [c.id, c]));
+  const portKey = (compId, port, lane) => {
+    const p = port || "bot";
+    return typeof lane === "number" ? `${compId}:${lane}:${p}` : `${compId}:${p}`;
+  };
+
+  const stopComp = state.components.find(
+    (c) => c.id === "PB_NC1" || (/NC/i.test(String(c.type || "")) && isPushButton(c.type))
+  );
+  const stopPressed = Boolean(stopComp && stopComp.active);
+  if (stopPressed && typeof k1Latched !== "undefined") {
+    k1Latched = false;
   }
 
   let energizedTags = new Set();
   let activeTimers = new Set();
 
-  for (let pass = 0; pass < 10; pass++) {
-    const neutralSet = getNeutralReachableSet(energizedTags, activeTimers);
-    const phaseSet = new Set();
-    const queue = [];
+  state.components.forEach((c) => {
+    const tag = extractTag(c.label);
+    if (isTimerCoil(c.type) && c.timerDone && tag) {
+      activeTimers.add(tag);
+    }
+  });
+
+  if (!stopPressed && typeof k1Latched !== "undefined" && k1Latched) {
+    energizedTags.add("K1");
+  }
+
+  let phaseNodes = new Set();
+  let neutralNodes = new Set();
+
+  const maxOuter = 12;
+  for (let pass = 0; pass < maxOuter; pass++) {
+    phaseNodes = new Set();
+    neutralNodes = new Set();
+    const phaseQueue = [];
+    const neutralQueue = [];
+
     liveConnections.clear();
     neutralConnections.clear();
 
+    // Seed sumber Fasa & Netral per kutub
     state.components.forEach((c) => {
-      c.hasNeutral = neutralSet.has(c.id);
-      c.hasPhase = false;
-      c.energized = false;
-      if (c.type === "SOURCE_L1" || c.type === "SOURCE_3P") {
-        phaseSet.add(c.id);
-        c.hasPhase = true;
-        c.energized = true;
-        queue.push(c.id);
+      if (c.type === "SOURCE_L1") {
+        [portKey(c.id, "bot"), portKey(c.id, "top")].forEach((k) => {
+          if (!phaseNodes.has(k)) {
+            phaseNodes.add(k);
+            phaseQueue.push(k);
+          }
+        });
+      } else if (c.type === "SOURCE_3P") {
+        [0, 1, 2].forEach((ln) => {
+          const k = portKey(c.id, "bot", ln);
+          if (!phaseNodes.has(k)) {
+            phaseNodes.add(k);
+            phaseQueue.push(k);
+          }
+        });
+      } else if (c.type === "SINK_N") {
+        [portKey(c.id, "top"), portKey(c.id, "bot")].forEach((k) => {
+          if (!neutralNodes.has(k)) {
+            neutralNodes.add(k);
+            neutralQueue.push(k);
+          }
+        });
       }
     });
 
-    state.connections.forEach((conn, idx) => {
-      if (neutralSet.has(conn.from) && neutralSet.has(conn.to)) {
-        neutralConnections.add(idx);
-      }
-    });
+    const propagate = (nodeSet, queue, isPhaseMode) => {
+      let steps = 0;
+      const limit = Math.max(128, (state.components.length * 4 + state.connections.length * 4) * 4 + 64);
+      while (queue.length > 0 && steps < limit) {
+        steps += 1;
+        const currKey = queue.shift();
+        const parts = currKey.split(":");
+        const compId = parts[0];
+        const hasLane = parts.length === 3;
+        const lane = hasLane ? Number(parts[1]) : undefined;
+        const port = hasLane ? parts[2] : parts[1];
+        const comp = compById.get(compId);
+        if (!comp) continue;
 
-    while (queue.length > 0) {
-      const currId = queue.shift();
-      const curr = state.components.find((x) => x.id === currId);
-      if (!curr) continue;
+        // 1) Propagasi lewat kabel yang terhubung ke kutub ini
+        state.connections.forEach((conn, idx) => {
+          const aKey = portKey(conn.from, conn.fromPort || "bot", conn.fromLane !== undefined ? conn.fromLane : conn.lane);
+          const bKey = portKey(conn.to, conn.toPort || "top", conn.toLane !== undefined ? conn.toLane : conn.lane);
 
-      const conducting = isConducting(curr, energizedTags, activeTimers);
-      if (isLoadComponent(curr) || curr.type === "SINK_N" || !conducting) continue;
 
-      state.connections.forEach((conn, idx) => {
-        if (conn.from === curr.id || conn.to === curr.id) {
-          const nxtId = conn.from === curr.id ? conn.to : conn.from;
-          const nxt = state.components.find((x) => x.id === nxtId);
-          if (!nxt || nxt.type === "SOURCE_L1" || nxt.type === "SOURCE_3P") return;
+          if (aKey === currKey || bKey === currKey) {
+            const nxtKey = aKey === currKey ? bKey : aKey;
+            if (isPhaseMode) {
+              liveConnections.add(idx);
+              if (!nodeSet.has(nxtKey)) {
+                nodeSet.add(nxtKey);
+                queue.push(nxtKey);
+              }
+            } else {
+              neutralConnections.add(idx);
+              if (!nodeSet.has(nxtKey)) {
+                nodeSet.add(nxtKey);
+                queue.push(nxtKey);
+              }
+            }
+          }
+        });
 
-          liveConnections.add(idx);
-          if (!phaseSet.has(nxt.id)) {
-            phaseSet.add(nxt.id);
-            nxt.hasPhase = true;
-            queue.push(nxt.id);
+        // 2) Propagasi internal saklar/kontak jika sedang menghantarkan
+        if (!isLoadComponent(comp) && comp.type !== "SINK_N" && comp.type !== "SOURCE_L1" && comp.type !== "SOURCE_3P") {
+          if (isConducting(comp, energizedTags, activeTimers)) {
+            const otherPort = port === "top" ? "bot" : "top";
+            const otherKey = portKey(comp.id, otherPort, lane);
+            if (!nodeSet.has(otherKey)) {
+              nodeSet.add(otherKey);
+              queue.push(otherKey);
+            }
           }
         }
-      });
-    }
+      }
+    };
+
+    propagate(phaseNodes, phaseQueue, true);
+    propagate(neutralNodes, neutralQueue, false);
 
     const nextEnergizedTags = new Set();
     const nextActiveTimers = new Set();
 
     state.components.forEach((c) => {
+      const topP = portKey(c.id, "top");
+      const botP = portKey(c.id, "bot");
+
+      if (c.type === "SOURCE_L1" || c.type === "SOURCE_3P") {
+        c.hasPhase = true;
+        c.energized = true;
+        return;
+      }
+      if (c.type === "SINK_N") {
+        c.hasNeutral = neutralNodes.has(topP) || neutralNodes.has(botP);
+        c.hasPhase = phaseNodes.has(topP) || phaseNodes.has(botP);
+        c.energized = false;
+        return;
+      }
+
       if (isLoadComponent(c)) {
-        const isPowered = (c.type === "MOTOR_3P" || c.type === "LAMP") ? Boolean(c.hasPhase) : Boolean(c.hasPhase && c.hasNeutral);
-        c.energized = isPowered;
-        if (isTimerCoil(c.type)) c.timerInput = isPowered;
-        if (c.type === "COIL" && isPowered) {
+        if (c.type === "MOTOR_3P_STD") {
+          const p0 = phaseNodes.has(portKey(c.id, "top", 0)) || phaseNodes.has(portKey(c.id, "bot", 0));
+          const p1 = phaseNodes.has(portKey(c.id, "top", 1)) || phaseNodes.has(portKey(c.id, "bot", 1));
+          const p2 = phaseNodes.has(portKey(c.id, "top", 2)) || phaseNodes.has(portKey(c.id, "bot", 2));
+          c.hasPhase = p0 || p1 || p2;
+          c.energized = p0 && p1 && p2;
+          c.starDeltaMode = c.energized ? "STAR" : null;
+        } else if (c.type === "MOTOR_3P") {
+          const t0 = phaseNodes.has(portKey(c.id, "top", 0));
+          const t1 = phaseNodes.has(portKey(c.id, "top", 1));
+          const t2 = phaseNodes.has(portKey(c.id, "top", 2));
+
+          const b0 = phaseNodes.has(portKey(c.id, "bot", 0));
+          const b1 = phaseNodes.has(portKey(c.id, "bot", 1));
+          const b2 = phaseNodes.has(portKey(c.id, "bot", 2));
+
+          const p0 = t0 || b0;
+          const p1 = t1 || b1;
+          const p2 = t2 || b2;
+          const hasAll3Phases = p0 && p1 && p2;
+          c.hasPhase = p0 || p1 || p2;
+
+          const bot0 = portKey(c.id, "bot", 0);
+          const bot1 = portKey(c.id, "bot", 1);
+          const bot2 = portKey(c.id, "bot", 2);
+
+          const visited = new Set([bot0]);
+          const q = [bot0];
+          let steps = 0;
+          const maxSteps = Math.max(64, state.connections.length * 4 + 32);
+          while (q.length > 0 && steps < maxSteps) {
+            steps += 1;
+            const cur = q.shift();
+            for (let i = 0; i < state.connections.length; i++) {
+              const conn = state.connections[i];
+              const aK = portKey(conn.from, conn.fromPort || "bot", conn.fromLane !== undefined ? conn.fromLane : conn.lane);
+              const bK = portKey(conn.to, conn.toPort || "top", conn.toLane !== undefined ? conn.toLane : conn.lane);
+              if (aK === cur && !visited.has(bK)) {
+                visited.add(bK);
+                q.push(bK);
+              } else if (bK === cur && !visited.has(aK)) {
+                visited.add(aK);
+                q.push(aK);
+              }
+            }
+            const parts = cur.split(":");
+            const cId = parts[0];
+            const cObj = compById.get(cId);
+            if (cObj && cObj.id !== c.id && !isLoadComponent(cObj) && cObj.type !== "SINK_N" && cObj.type !== "SOURCE_L1" && cObj.type !== "SOURCE_3P") {
+              if (isConducting(cObj, energizedTags, activeTimers)) {
+                const hasL = parts.length === 3;
+                const ln = hasL ? Number(parts[1]) : undefined;
+                const pt = hasL ? parts[2] : parts[1];
+                const otherK = portKey(cObj.id, pt === "top" ? "bot" : "top", ln);
+                if (!visited.has(otherK)) {
+                  visited.add(otherK);
+                  q.push(otherK);
+                }
+              }
+            }
+          }
+
+          const botStarJumper = visited.has(bot1) && visited.has(bot2);
+          const botHasSupply = b0 || b1 || b2;
+
+          let detectedMode = null;
+          if (hasAll3Phases) {
+            if (c.motorMode === "STAR" || c.motorMode === "DELTA") {
+              detectedMode = c.motorMode;
+            } else if (botStarJumper) {
+              detectedMode = "STAR";
+            } else if (botHasSupply) {
+              detectedMode = "DELTA";
+            }
+          }
+
+          c.energized = Boolean(hasAll3Phases && detectedMode);
+          c.starDeltaMode = c.energized ? detectedMode : null;
+        } else {
+          const topHasL = phaseNodes.has(topP);
+          const botHasL = phaseNodes.has(botP);
+          const topHasN = neutralNodes.has(topP);
+          const botHasN = neutralNodes.has(botP);
+
+          const canReachAcrossLoads = (startPortKey, targetNodeSet) => {
+            if (targetNodeSet.has(startPortKey)) return true;
+            const visited = new Set([startPortKey]);
+            const queue = [startPortKey];
+            let guard = 0;
+            const limit = Math.max(64, (state.components.length + state.connections.length) * 6 + 32);
+
+            while (queue.length > 0 && guard < limit) {
+              guard += 1;
+              const currKey = queue.shift();
+              if (targetNodeSet.has(currKey)) return true;
+
+              const parts = currKey.split(":");
+              const cId = parts[0];
+              const cPort = parts[1] || "bot";
+              const cObj = compById.get(cId);
+
+              // Lewat kabel penghubung
+              state.connections.forEach((conn) => {
+                if (conn.phase === "N" && targetNodeSet === phaseNodes) return;
+                if (conn.phase === "L1" && targetNodeSet === neutralNodes) return;
+                const aK = portKey(conn.from, conn.fromPort || "bot", conn.fromLane !== undefined ? conn.fromLane : conn.lane);
+                const bK = portKey(conn.to, conn.toPort || "top", conn.toLane !== undefined ? conn.toLane : conn.lane);
+                if (aK === currKey && !visited.has(bK)) {
+                  visited.add(bK);
+                  queue.push(bK);
+                } else if (bK === currKey && !visited.has(aK)) {
+                  visited.add(aK);
+                  queue.push(aK);
+                }
+              });
+
+              // Lewat kutub lain pada komponen beban (terutama rantai lampu seri)
+              if (cObj && isLoadComponent(cObj) && cObj.type !== "MOTOR_3P") {
+                const otherP = cPort === "top" ? "bot" : "top";
+                const otherK = portKey(cObj.id, otherP);
+                if (!visited.has(otherK)) {
+                  visited.add(otherK);
+                  queue.push(otherK);
+                }
+              }
+            }
+            return false;
+          };
+
+          const findChainToTarget = (startPortKey, targetNodeSet) => {
+            if (targetNodeSet.has(startPortKey)) return { ok: true, connIndices: [], lampIds: [] };
+            const visited = new Set([startPortKey]);
+            const queue = [{ key: startPortKey, conns: [], lamps: [] }];
+            let guard = 0;
+            const limit = Math.max(128, (state.components.length + state.connections.length) * 8 + 64);
+
+            while (queue.length > 0 && guard < limit) {
+              guard += 1;
+              const curr = queue.shift();
+              if (targetNodeSet.has(curr.key)) {
+                return { ok: true, connIndices: curr.conns, lampIds: curr.lamps };
+              }
+
+              const parts = curr.key.split(":");
+              const cId = parts[0];
+              const cPort = parts[1] || "bot";
+              const cObj = compById.get(cId);
+
+              state.connections.forEach((conn, cIdx) => {
+                const aK = portKey(conn.from, conn.fromPort || "bot", conn.fromLane !== undefined ? conn.fromLane : conn.lane);
+                const bK = portKey(conn.to, conn.toPort || "top", conn.toLane !== undefined ? conn.toLane : conn.lane);
+                if (aK === curr.key && !visited.has(bK)) {
+                  visited.add(bK);
+                  queue.push({ key: bK, conns: [...curr.conns, cIdx], lamps: curr.lamps });
+                } else if (bK === curr.key && !visited.has(aK)) {
+                  visited.add(aK);
+                  queue.push({ key: aK, conns: [...curr.conns, cIdx], lamps: curr.lamps });
+                }
+              });
+
+              // Telusuri lampu lain sebagai bagian dari jalur seri
+              if (cObj && cObj.type === "LAMP" && cObj.id !== c.id) {
+                const otherP = cPort === "top" ? "bot" : "top";
+                const otherK = portKey(cObj.id, otherP);
+                if (!visited.has(otherK)) {
+                  visited.add(otherK);
+                  const nextLamps = curr.lamps.includes(cObj.id)
+                    ? curr.lamps
+                    : [...curr.lamps, cObj.id];
+                  queue.push({
+                    key: otherK,
+                    conns: curr.conns,
+                    lamps: nextLamps
+                  });
+                }
+              }
+            }
+            return { ok: false, connIndices: [], lampIds: [] };
+          };
+
+          let seriesChain = null;
+          if (c.type === "LAMP") {
+            if (topHasL) {
+              const res = findChainToTarget(botP, neutralNodes);
+              if (res.ok) seriesChain = { ...res, dir: "L_TO_N" };
+            } else if (botHasL) {
+              const res = findChainToTarget(topP, neutralNodes);
+              if (res.ok) seriesChain = { ...res, dir: "L_TO_N" };
+            } else if (topHasN) {
+              const res = findChainToTarget(botP, phaseNodes);
+              if (res.ok) seriesChain = { ...res, dir: "N_TO_L" };
+            } else if (botHasN) {
+              const res = findChainToTarget(topP, phaseNodes);
+              if (res.ok) seriesChain = { ...res, dir: "N_TO_L" };
+            }
+          }
+
+          if (seriesChain) {
+            seriesChain.connIndices.forEach((cIdx) => {
+              const wire = state.connections[cIdx];
+              if (wire && wire.phase !== "N") liveConnections.add(cIdx);
+            });
+            seriesChain.lampIds.forEach((lId) => {
+              const chainLamp = compById.get(lId);
+              if (chainLamp) {
+                chainLamp.energized = true;
+                chainLamp.hasPhase = true;
+                chainLamp.hasNeutral = true;
+              }
+            });
+          }
+
+          const seriesActive = Boolean(seriesChain);
+          c.hasPhase = Boolean(topHasL || botHasL || seriesActive);
+          c.hasNeutral = Boolean(topHasN || botHasN || seriesActive);
+          c.energized = Boolean(
+            (topHasL && botHasN) ||
+            (botHasL && topHasN) ||
+            seriesActive
+          );
+        }
+
+        if (isTimerCoil(c.type)) c.timerInput = c.energized;
+        if (c.type === "COIL" && c.energized) {
           const tag = extractTag(c.label);
           if (tag) nextEnergizedTags.add(tag);
         }
@@ -345,12 +668,32 @@ function evaluateCircuit() {
           const tag = extractTag(c.label);
           if (tag) nextActiveTimers.add(tag);
         }
+      } else {
+        const topHasL = phaseNodes.has(topP);
+        const botHasL = phaseNodes.has(botP);
+        const topHasN = neutralNodes.has(topP);
+        const botHasN = neutralNodes.has(botP);
+
+        c.hasPhase = topHasL || botHasL;
+        c.hasNeutral = topHasN || botHasN;
+        const cond = isConducting(c, energizedTags, activeTimers);
+        c.closed = cond;
+        c.energized = Boolean((topHasL || botHasL) && cond);
       }
     });
 
-    state.components.forEach((c) => {
-      if (!isLoadComponent(c) && c.type !== "SINK_N" && c.type !== "SOURCE_L1" && c.type !== "SOURCE_3P") {
-        c.energized = Boolean(c.hasPhase && isConducting(c, nextEnergizedTags, nextActiveTimers));
+    // Tandai semua kabel fasa yang menyentuh kutub berfasa aktif
+    state.connections.forEach((conn, idx) => {
+      if (conn.phase === "N") return;
+      const aKey = portKey(conn.from, conn.fromPort || "bot", conn.fromLane !== undefined ? conn.fromLane : conn.lane);
+      const bKey = portKey(conn.to, conn.toPort || "top", conn.toLane !== undefined ? conn.toLane : conn.lane);
+      const aComp = compById.get(conn.from);
+      const bComp = compById.get(conn.to);
+      if (phaseNodes.has(aKey) && (!bComp || bComp.type !== "SINK_N")) {
+        liveConnections.add(idx);
+      }
+      if (phaseNodes.has(bKey) && (!aComp || aComp.type !== "SINK_N")) {
+        liveConnections.add(idx);
       }
     });
 
@@ -366,151 +709,17 @@ function evaluateCircuit() {
 
     if (!tagsChanged && !timersChanged && pass >= 2) break;
   }
-  
-  // Logika holding/interlock K1_NO (13-14) berbasis status k1Latched
-  const k1Coil = state.components.find((c) => c.id === "K1_COIL");
-  const k1No = state.components.find((c) => c.id === "K1_NO");
-  const pbNc1 = state.components.find((c) => c.id === "PB_NC1");
-  const stopPressed = Boolean(pbNc1 && pbNc1.active);
-  const stopClosed = !stopPressed;
 
-  if (stopPressed) {
-    k1Latched = false;
-  } else if (k1Coil && k1Coil.energized) {
-    k1Latched = true;
-  }
-
-  if (k1Latched && stopClosed && k1Coil) {
-    energizedTags.add("K1");
-    const hasFeed = Boolean(!pbNc1 || pbNc1.hasPhase || (k1No && k1No.hasPhase));
-    if (hasFeed) {
-      if (k1No) {
-        k1No.closed = true;
-        k1No.hasPhase = true;
-        k1No.energized = true;
-      }
-      k1Coil.hasPhase = true;
-      if (!k1Coil.hasNeutral) {
-        const sinkN = state.components.find((c) => c.type === "SINK_N");
-        if (sinkN) {
-          k1Coil.hasNeutral = true;
-          sinkN.hasNeutral = true;
-        }
-      }
-      k1Coil.energized = true;
-      energizedTags.add("K1");
-
-      state.connections.forEach((conn, idx) => {
-        const pairs = [
-          ["SRC_L1", "PB_NC1"],
-          ["PB_NC1", "K1_NO"],
-          ["K1_NO", "K1_COIL"],
-          ["PB_NC1", "K1_COIL"],
-          ["K1_COIL", "SINK_N1"],
-        ];
-        const matched = pairs.some(
-          ([a, b]) => (conn.from === a && conn.to === b) || (conn.from === b && conn.to === a)
-        );
-        if (matched) {
-          liveConnections.add(idx);
-        }
-      });
+  // Perbarui status pengunci K1 berdasarkan apakah koil/tag K1 benar-benar bertegangan
+  const k1Coil = state.components.find((c) => c.id === "K1_COIL" || (c.type === "COIL" && extractTag(c.label) === "K1"));
+  if (typeof k1Latched !== "undefined") {
+    if (stopPressed) {
+      k1Latched = false;
+    } else if ((k1Coil && k1Coil.energized) || energizedTags.has("K1")) {
+      k1Latched = true;
+    } else {
+      k1Latched = false;
     }
-  }
-
-  if (!k1Latched && k1No) {
-    k1No.closed = false;
-    k1No.energized = false;
-  }
-
-  // Perambatan lanjutan fasa & kabel hidup ke semua koneksi dinamis (termasuk kutub PB & LAMP)
-  {
-    const phaseQueue = [];
-    const seenPhase = new Set();
-    state.components.forEach((c) => {
-      if (c.hasPhase && !seenPhase.has(c.id)) {
-        seenPhase.add(c.id);
-        phaseQueue.push(c.id);
-      }
-    });
-
-    while (phaseQueue.length > 0) {
-      const currId = phaseQueue.shift();
-      const curr = state.components.find((x) => x.id === currId);
-      if (!curr || !isConducting(curr, energizedTags, activeTimers) || isLoadComponent(curr) || curr.type === "SINK_N") {
-        continue;
-      }
-      state.connections.forEach((conn, idx) => {
-        if (conn.from === curr.id || conn.to === curr.id) {
-          const nxtId = conn.from === curr.id ? conn.to : conn.from;
-          const nxt = state.components.find((x) => x.id === nxtId);
-          if (!nxt) return;
-          liveConnections.add(idx);
-          nxt.hasPhase = true;
-          if (!seenPhase.has(nxt.id)) {
-            seenPhase.add(nxt.id);
-            phaseQueue.push(nxt.id);
-          }
-        }
-      });
-    }
-
-    state.connections.forEach((conn, idx) => {
-      const a = state.components.find((x) => x.id === conn.from);
-      const b = state.components.find((x) => x.id === conn.to);
-      if (a && b && a.hasPhase && b.hasPhase) {
-        liveConnections.add(idx);
-      }
-    });
-
-    // Propagasi tambahan jika K1 terkunci, tetap menghormati MCB OFF & kontak terbuka (isConducting)
-    if (k1Latched) {
-      const canPass = (comp) =>
-        Boolean(
-          comp &&
-          comp.hasPhase &&
-          !isLoadComponent(comp) &&
-          comp.type !== "SINK_N" &&
-          isConducting(comp, energizedTags, activeTimers)
-        );
-
-      let expanded = true;
-      while (expanded) {
-        expanded = false;
-        state.connections.forEach((conn, idx) => {
-          const a = state.components.find((x) => x.id === conn.from);
-          const b = state.components.find((x) => x.id === conn.to);
-          if (!a || !b) return;
-          if (canPass(a) && b.type !== "SINK_N" && b.type !== "SOURCE_L1" && b.type !== "SOURCE_3P") {
-            liveConnections.add(idx);
-            if (!b.hasPhase) {
-              b.hasPhase = true;
-              expanded = true;
-            }
-          } else if (canPass(b) && a.type !== "SINK_N" && a.type !== "SOURCE_L1" && a.type !== "SOURCE_3P") {
-            liveConnections.add(idx);
-            if (!a.hasPhase) {
-              a.hasPhase = true;
-              expanded = true;
-            }
-          }
-        });
-      }
-    }
-
-    state.components.forEach((c) => {
-      if (c.type === "LAMP") {
-        c.energized = Boolean(c.hasPhase || c.energized);
-      } else if (isLoadComponent(c)) {
-        const isPowered = c.type === "MOTOR_3P" ? Boolean(c.hasPhase) : Boolean(c.hasPhase && c.hasNeutral);
-        if (isPowered) c.energized = true;
-      } else if (c.type !== "SINK_N" && c.type !== "SOURCE_L1" && c.type !== "SOURCE_3P") {
-        if (c.hasPhase && isConducting(c, energizedTags, activeTimers)) {
-          c.energized = true;
-        }
-      }
-    });
-
   }
 
   return { liveConnections, neutralConnections, energizedTags, activeTimers };
@@ -689,7 +898,7 @@ function drawComponent(c, energizedTags, activeTimers) {
     ctx.textBaseline = "middle";
     ctx.fillText("L1", cx, sy + sh * 0.5);
   } else if (c.type === "SOURCE_3P") {
-    const lanes = [-14, 0, 14];
+    const lanes = [-26, 0, 26];
     const names = ["R", "S", "T"];
     ctx.font = `bold ${8.5 * zoom}px sans-serif`;
     ctx.textAlign = "center";
@@ -710,7 +919,7 @@ function drawComponent(c, energizedTags, activeTimers) {
     const closed = isContactClosed(c, energizedTags, activeTimers);
     const pTopY = sy + sh * 0.24;
     const pBotY = sy + sh * 0.78;
-    const lanes = [-14, 0, 14];
+    const lanes = [-26, 0, 26];
     const topPins = ["1", "3", "5"];
     const botPins = ["2", "4", "6"];
     ctx.font = `${8 * zoom}px sans-serif`;
@@ -743,15 +952,15 @@ function drawComponent(c, energizedTags, activeTimers) {
     ctx.setLineDash([3 * zoom, 2.5 * zoom]);
     const linkY = sy + sh * 0.52;
     ctx.beginPath();
-    ctx.moveTo(cx - 16 * zoom, linkY);
-    ctx.lineTo(cx + 16 * zoom, linkY);
+    ctx.moveTo(cx - 29 * zoom, linkY);
+    ctx.lineTo(cx + 29 * zoom, linkY);
     ctx.stroke();
     ctx.restore();
     } else if (c.type === "TOR_3P") {
     const closed = isContactClosed(c, energizedTags, activeTimers);
     const pTopY = sy + sh * 0.24;
     const pBotY = sy + sh * 0.78;
-    const lanes = [-14, 0, 14];
+    const lanes = [-26, 0, 26];
     const topPins = ["L1", "L2", "L3"];
     const botPins = ["T1", "T2", "T3"];
     ctx.font = `${7.5 * zoom}px sans-serif`;
@@ -786,8 +995,8 @@ function drawComponent(c, energizedTags, activeTimers) {
     ctx.setLineDash([3 * zoom, 2.5 * zoom]);
     const linkY = sy + sh * 0.5;
     ctx.beginPath();
-    ctx.moveTo(cx - 16 * zoom, linkY);
-    ctx.lineTo(cx + 16 * zoom, linkY);
+    ctx.moveTo(cx - 29 * zoom, linkY);
+    ctx.lineTo(cx + 29 * zoom, linkY);
     ctx.stroke();
     ctx.restore();
   } else if (c.type === "TOR_1P") {
@@ -819,7 +1028,7 @@ function drawComponent(c, energizedTags, activeTimers) {
     const closed = isContactClosed(c, energizedTags, activeTimers);
     const pTopY = sy + sh * 0.24;
     const pBotY = sy + sh * 0.78;
-    const lanes = [-14, 0, 14];
+    const lanes = [-26, 0, 26];
     const topPins = ["1", "3", "5"];
     const botPins = ["2", "4", "6"];
     ctx.font = `${8 * zoom}px sans-serif`;
@@ -854,48 +1063,172 @@ function drawComponent(c, energizedTags, activeTimers) {
     ctx.setLineDash([3 * zoom, 2.5 * zoom]);
     const linkY = sy + sh * 0.52;
     ctx.beginPath();
-    ctx.moveTo(cx - 16 * zoom, linkY);
-    ctx.lineTo(cx + 16 * zoom, linkY);
+    ctx.moveTo(cx - 29 * zoom, linkY);
+    ctx.lineTo(cx + 29 * zoom, linkY);
     ctx.stroke();
     ctx.restore();
-  } else if (c.type === "MOTOR_3P") {
-    const r = Math.min(sw, sh) * 0.36;
-    const mcy = sy + sh * 0.62;
-    const lanes = [-12, 0, 12];
-    const names = ["U1", "V1", "W1"];
-    ctx.font = `${7.5 * zoom}px sans-serif`;
-    ctx.textAlign = "center";
+  } else if (c.type === "MOTOR_3P" || c.type === "MOTOR_3P_STD") {
+    const r = Math.min(sw, sh) * 0.28;
+    const mcy = sy + sh * 0.50;
+    const lanes = [-26, 0, 26];
+    const topNames = ["U1", "V1", "W1"];
+    const botNames = ["W2", "U2", "V2"];
+
+    const activeMode = c.energized ? (c.starDeltaMode || c.motorMode || "STAR") : null;
+    const isStar = activeMode === "STAR";
+    const isDelta = activeMode === "DELTA";
+
+    ctx.save();
+    ctx.font = `bold ${8.5 * zoom}px sans-serif`;
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
 
     lanes.forEach((dx, i) => {
       const lx = cx + dx * zoom;
+
+      // Kaki atas ke lingkaran motor
       ctx.beginPath();
       ctx.moveTo(lx, topY);
       ctx.lineTo(lx, mcy - r);
+      ctx.strokeStyle = "#cbd5e1";
+      ctx.lineWidth = Math.max(1.8, 2.2 * zoom);
       ctx.stroke();
-      ctx.fillStyle = "#dce6e1";
-      ctx.fillText(names[i], lx, mcy - r - 4 * zoom);
-      ctx.fillStyle = c.energized ? "#4be07a" : "#cfd8d3";
+
+      // Label U1, V1, W1 di sebelah kiri kutub atas
+      ctx.fillStyle = "#f1f5f9";
+      ctx.fillText(topNames[i], lx - 7 * zoom, topY + 9 * zoom);
+
+      // Kaki bawah dari lingkaran motor ke kutub bawah
+      ctx.beginPath();
+      ctx.moveTo(lx, mcy + r);
+      ctx.lineTo(lx, botY);
+      ctx.strokeStyle = "#cbd5e1";
+      ctx.lineWidth = Math.max(1.8, 2.2 * zoom);
+      ctx.stroke();
+
+      // Label U2, V2, W2 di sebelah kiri kutub bawah
+      ctx.fillStyle = "#f1f5f9";
+      ctx.fillText(botNames[i], lx - 7 * zoom, botY - 9 * zoom);
     });
 
+    let fillColor = "#1e293b";
+    let strokeColor = "#e2e8f0";
+    let labelColor = "#f8fafc";
+
+    if (isDelta) {
+      fillColor = "#ef4444";
+      strokeColor = "#991b1b";
+      labelColor = "#ffffff";
+    } else if (isStar) {
+      fillColor = "#facc15";
+      strokeColor = "#ca8a04";
+      labelColor = "#0f172a";
+    }
+
+    ctx.beginPath();
+    ctx.arc(cx, mcy, r, 0, Math.PI * 2);
+    ctx.fillStyle = fillColor;
+    ctx.fill();
+    ctx.lineWidth = Math.max(2.2, 2.6 * zoom);
+    ctx.strokeStyle = strokeColor;
+    ctx.stroke();
+
+    ctx.textAlign = "center";
+    ctx.fillStyle = labelColor;
+    ctx.font = `bold ${9.5 * zoom}px sans-serif`;
+    ctx.fillText("M 3~", cx, mcy - (isStar || isDelta ? 7 * zoom : 0));
+
+    if (isDelta) {
+      const s = 6.5 * zoom;
+      const cySym = mcy + 5 * zoom;
+      ctx.beginPath();
+      ctx.moveTo(cx, cySym - s * 0.85);
+      ctx.lineTo(cx - s, cySym + s * 0.75);
+      ctx.lineTo(cx + s, cySym + s * 0.75);
+      ctx.closePath();
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = Math.max(2, 2.4 * zoom);
+      ctx.stroke();
+    } else if (isStar) {
+      const s = 6 * zoom;
+      const cySym = mcy + 5 * zoom;
+      ctx.beginPath();
+      ctx.moveTo(cx, cySym);
+      ctx.lineTo(cx, cySym - s);
+      ctx.moveTo(cx, cySym);
+      ctx.lineTo(cx - s * 0.86, cySym + s * 0.5);
+      ctx.moveTo(cx, cySym);
+      ctx.lineTo(cx + s * 0.86, cySym + s * 0.5);
+      ctx.strokeStyle = "#0f172a";
+      ctx.lineWidth = Math.max(2, 2.4 * zoom);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  } else if (c.type === "MOTOR_1P") {
+    const r = Math.min(sw, sh) * 0.36;
+    const mcy = sy + sh * 0.62;
     const motorOn = Boolean(c.energized);
+
     ctx.save();
     if (motorOn) {
       ctx.strokeStyle = "#ffd54f";
       ctx.fillStyle = "rgba(255, 213, 79, 0.24)";
     }
+
     ctx.beginPath();
     ctx.arc(cx, mcy, r, 0, Math.PI * 2);
     if (motorOn) ctx.fill();
     ctx.stroke();
+
     ctx.fillStyle = motorOn ? "#ffeb3b" : "#dce6e1";
     ctx.font = `bold ${10 * zoom}px sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText("M", cx, mcy - 3 * zoom);
+
     ctx.font = `${7.5 * zoom}px sans-serif`;
-    ctx.fillText("3~", cx, mcy + 6 * zoom);
+    ctx.fillText("1~", cx, mcy + 6 * zoom);
     ctx.restore();
-  } else if (c.type === "SINK_N") {
+
+  } else if (c.type === "BELL_1P") {
+    const bellOn = Boolean(c.energized);
+
+    ctx.save();
+    ctx.strokeStyle = bellOn ? "#ffd54f" : "#dce6e1";
+    ctx.fillStyle = bellOn
+      ? "rgba(255, 213, 79, 0.35)"
+      : "rgba(220, 230, 225, 0.12)";
+
+    ctx.beginPath();
+    ctx.moveTo(cx - 10 * zoom, sy + sh * 0.66);
+    ctx.lineTo(cx + 10 * zoom, sy + sh * 0.66);
+    ctx.quadraticCurveTo(
+      cx + 7 * zoom, sy + sh * 0.55,
+      cx + 7 * zoom, sy + sh * 0.43
+    );
+    ctx.quadraticCurveTo(
+      cx + 7 * zoom, sy + sh * 0.27,
+      cx, sy + sh * 0.27
+    );
+    ctx.quadraticCurveTo(
+      cx - 7 * zoom, sy + sh * 0.27,
+      cx - 7 * zoom, sy + sh * 0.43
+    );
+    ctx.quadraticCurveTo(
+      cx - 7 * zoom, sy + sh * 0.55,
+      cx - 10 * zoom, sy + sh * 0.66
+    );
+
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(cx, sy + sh * 0.69, 2 * zoom, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+} else if (c.type === "SINK_N") {
     ctx.strokeStyle = "#4da6ff";
     ctx.fillStyle = "#7cc0ff";
     ctx.beginPath();
@@ -907,7 +1240,7 @@ function drawComponent(c, energizedTags, activeTimers) {
     ctx.fillText("N", cx, sy + sh * 0.5);
   } else if (c.type === "LAMP") {
     const lampOn = Boolean(c.energized);
-    const lampColor = getLampColorFromLabel(c.label, c.color);
+    const lampColor = getLampColorFromLabel(c.label, c.color, c);
     const cy = sy + sh * 0.5;
     const r = 13 * zoom;
 
@@ -1038,7 +1371,7 @@ function drawComponent(c, energizedTags, activeTimers) {
   }
 
   if (!isPushButton(c.type)) {
-    const labelText = isAuxContact(c.type) ? formatOriginCode(c.label) : c.label;
+    const labelText = c.type === "LAMP" ? "" : (isAuxContact(c.type) ? formatOriginCode(c.label) : c.label);
     if (labelText) {
       ctx.fillStyle = "#dce6e1";
       ctx.font = `${11 * zoom}px sans-serif`;
@@ -1066,11 +1399,14 @@ function drawComponent(c, energizedTags, activeTimers) {
   ctx.lineWidth = Math.max(1.6, 2 * zoom);
   let _portPts = [[_dotX, _dotTopY], [_dotX, _dotBotY]];
   if (typeof is3PComp === "function" && is3PComp(c)) {
-    const _lanes = [-14, 0, 14];
+    const _lanes = [-26, 0, 26];
     if (c.type === "SOURCE_3P") {
       _portPts = _lanes.map((lx) => [_dotX + lx * zoom, _dotBotY]);
     } else if (c.type === "MOTOR_3P") {
-      _portPts = _lanes.map((lx) => [_dotX + lx * zoom, _dotTopY]);
+      _portPts = [
+        ..._lanes.map((lx) => [_dotX + lx * zoom, _dotTopY]),
+        ..._lanes.map((lx) => [_dotX + lx * zoom, _dotBotY]),
+      ];
     } else {
       _portPts = [
         ..._lanes.map((lx) => [_dotX + lx * zoom, _dotTopY]),
@@ -1095,14 +1431,21 @@ function drawComponent(c, energizedTags, activeTimers) {
   ctx.restore();
 }
 
+window.addEventListener("error", (ev) => {
+  if (typeof setStatus === "function" && ev && ev.message) {
+    setStatus("JS Err: " + ev.message + (ev.lineno ? " (L" + ev.lineno + ")" : ""));
+  }
+});
+
 function draw() {
   if (!canvas || !ctx) return;
+  try {
   const now = performance.now();
   const dt = Math.min(0.1, (now - lastTime) / 1000);
   lastTime = now;
   stepTimers(dt);
 
-  const { liveConnections, energizedTags, activeTimers } = evaluateCircuit();
+  const { liveConnections, neutralConnections, energizedTags, activeTimers } = evaluateCircuit();
   drawGrid();
 
   // Gambar jalur koneksi (kedua ujung menempel ke komponen, jalur tengah bisa digeser)
@@ -1111,8 +1454,8 @@ function draw() {
     const b = state.components.find((x) => x.id === conn.to);
     if (!a || !b) return;
 
-    const isNeutral = conn.phase === "N" || a.type === "SINK_N" || b.type === "SINK_N";
-    const isLive = liveConnections.has(idx);
+    const isNeutral = neutralConnections.has(typeof conn._rawIdx === "number" ? conn._rawIdx : idx) || conn.phase === "N" || a.type === "SINK_N" || b.type === "SINK_N";
+    const isLive = liveConnections.has(typeof conn._rawIdx === 'number' ? conn._rawIdx : idx);
     const p = _getWirePtsWorld(conn, a, b);
     const [ax, ay] = toScreen(p.awx, p.awy);
     const [e1x, e1y] = toScreen(p.e1x, p.midY);
@@ -1120,7 +1463,8 @@ function draw() {
     const [bx, by] = toScreen(p.bwx, p.bwy);
 
     ctx.save();
-    const pName = conn.phaseName || (typeof conn.lane === "number" ? THREE_P_NAMES[conn.lane] : null);
+    const _lnDisp = conn.fromLane !== undefined ? conn.fromLane : conn.lane;
+    const pName = conn.phaseName || (typeof _lnDisp === "number" ? THREE_P_NAMES[_lnDisp] : null);
     if (isNeutral) {
       ctx.strokeStyle = isLive ? "#7cc0ff" : "#3b82f6";
       ctx.lineWidth = Math.max(1.6, 2.2 * zoom);
@@ -1158,11 +1502,20 @@ function draw() {
     ctx.restore();
   });
 
-  state.components.forEach((c) => drawComponent(c, energizedTags, activeTimers));
+  state.components.forEach((c) => {
+    try {
+      drawComponent(c, energizedTags, activeTimers);
+    } catch (err) {
+      if (typeof setStatus === "function") {
+        setStatus("Draw err [" + (c && c.type) + "]: " + (err && err.message ? err.message : err));
+      }
+    }
+  });
   if (wireMode && wireStartId && typeof state !== 'undefined' && state && Array.isArray(state.components)) {
     const sComp = state.components.find((x) => x.id === wireStartId);
     if (sComp) {
-      const [pwx, pwy] = getPortWorldPos(sComp, wireStartPort || 'bot');
+      const [basePwx, pwy] = getPortWorldPos(sComp, wireStartPort || 'bot');
+      const pwx = basePwx + (typeof is3PComp === "function" && is3PComp(sComp) && typeof wireStartLane === "number" ? getLaneOffsetWorld(sComp, wireStartLane) : 0);
       const [psx, psy] = toScreen(pwx, pwy);
       ctx.save();
       ctx.strokeStyle = "#ffd166";
@@ -1173,13 +1526,33 @@ function draw() {
       ctx.restore();
     }
   }
+  if (isPlaying && state && Array.isArray(state.components)) {
+    const c0 = state.components[0];
+    const info = `PLAY comps=${state.components.length} conns=${(state.connections||[]).length} z=${Number(zoom).toFixed(2)} pan=${Math.round(panX)},${Math.round(panY)} c0=${c0 ? c0.type + "@" + Math.round(c0.x) + "," + Math.round(c0.y) : "none"}`;
+    ctx.save();
+    ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
+    ctx.fillRect(8, canvas.height - 28, Math.min(canvas.width - 16, 620), 20);
+    ctx.fillStyle = "#4be07a";
+    ctx.font = "11px monospace";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(info, 14, canvas.height - 18);
+    ctx.restore();
+  }
+  // DBG hidden
   requestAnimationFrame(draw);
+  } catch (err) {
+    if (typeof setStatus === "function") {
+      setStatus("Draw loop err: " + (err && err.message ? err.message : err));
+    }
+  }
 }
 
 function hitTest(wx, wy) {
   for (let i = state.components.length - 1; i >= 0; i--) {
     const c = state.components[i];
-    const padX = isPushButton(c.type) ? 20 : 12;
+    const is3p = typeof is3PComp === "function" && is3PComp(c);
+    const padX = is3p ? 38 : (isPushButton(c.type) ? 20 : 12);
     const padY = isPushButton(c.type) ? 14 : 10;
     if (wx >= c.x - padX && wx <= c.x + c.w + padX && wy >= c.y - padY && wy <= c.y + c.h + padY) {
       return c;
@@ -1203,12 +1576,16 @@ function selectComponent(comp) {
   const lInp = document.getElementById("edit-label-input");
   const tInp = document.getElementById("edit-pin-top");
   const bInp = document.getElementById("edit-pin-bot");
-  const dInp = document.getElementById("edit-delay-input");
+  const dInp = document.getElementById("edit-delay-input");if (dInp) {
+  dInp.classList.toggle("hidden", !isTimerCoil(comp.type));
+}
   const defs = getDefaultPins(comp.type);
   if (lInp) lInp.value = comp.label || "";
   if (tInp) tInp.value = comp.pinTop || defs.top;
   if (bInp) bInp.value = comp.pinBot || defs.bot;
-  if (dInp && isTimerCoil(comp.type)) dInp.value = comp.delay || 3;
+  if (dInp && isTimerCoil(comp.type)) {
+    dInp.value = comp.delay ?? 3;
+  }
 }
 
 let activePushButtonId = null;
@@ -1224,8 +1601,6 @@ function releaseActivePushButton() {
 }
 
 if (canvas) {
-  
-let dragConnObj = null;
 let selectedConnRef = null;
 
 function syncWireDeleteBtn() {
@@ -1283,8 +1658,8 @@ function _distSeg(px, py, x1, y1, x2, y2) {
   return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
 }
 
-const THREE_P_TYPES = new Set(["SOURCE_3P", "MCB_3P", "CONTACTOR_3P", "MOTOR_3P", "TOR_3P"]);
-const THREE_P_LANES = [-14, 0, 14];
+const THREE_P_TYPES = new Set(["SOURCE_3P", "MCB_3P", "CONTACTOR_3P", "MOTOR_3P", "MOTOR_3P_STD", "TOR_3P"]);
+const THREE_P_LANES = [-26, 0, 26];
 const THREE_P_NAMES = ["R", "S", "T"];
 
 function is3PComp(comp) {
@@ -1301,7 +1676,7 @@ function getLaneOffsetWorld(comp, laneIdx) {
 function getEffectiveConnections() {
   const conns = Array.isArray(state.connections) ? state.connections : [];
   const out = [];
-  conns.forEach((conn) => {
+  conns.forEach((conn, rawIdx) => {
     const a = state.components.find((x) => x.id === conn.from);
     const b = state.components.find((x) => x.id === conn.to);
     if (a && b && typeof is3PComp === "function" && is3PComp(a) && is3PComp(b) && conn.phase !== "3P" && typeof conn.lane !== "number") {
@@ -1313,10 +1688,11 @@ function getEffectiveConnections() {
           lane: laneIdx,
           phaseName: names[laneIdx],
           _parentConn: conn,
+          _rawIdx: rawIdx,
         });
       });
     } else {
-      out.push(conn);
+      out.push({ ...conn, _rawIdx: rawIdx });
     }
   });
   return out;
@@ -1327,8 +1703,8 @@ function _getWirePtsWorld(conn, a, b) {
   const bPort = conn.toPort || "top";
   const [baseAx, awy] = getPortWorldPos(a, aPort);
   const [baseBx, bwy] = getPortWorldPos(b, bPort);
-  const laneOffA = getLaneOffsetWorld(a, conn.lane);
-  const laneOffB = getLaneOffsetWorld(b, conn.lane);
+  const laneOffA = getLaneOffsetWorld(a, conn.fromLane !== undefined ? conn.fromLane : conn.lane);
+  const laneOffB = getLaneOffsetWorld(b, conn.toLane !== undefined ? conn.toLane : conn.lane);
   const awx = baseAx + laneOffA;
   const bwx = baseBx + laneOffB;
   const dx = Number(conn.bendDx || 0);
@@ -1362,48 +1738,50 @@ canvas.addEventListener("pointerdown", (e) => {
     if (wireMode) {
       if (!hit) return;
       const pickedPort = detectPortFromClick(hit, wy);
+      const pickedLane = is3PComp(hit) ? detectLaneFromClick(hit, wx) : undefined;
       const pickedPinLabel = getPortLabel(hit, pickedPort);
+      const pickedLaneLabel = (typeof pickedLane === "number") ? ` (${THREE_P_NAMES[pickedLane] || pickedLane + 1})` : "";
       if (!wireStartId) {
         wireStartId = hit.id;
         wireStartPort = pickedPort;
+        wireStartLane = pickedLane;
         selectComponent(hit);
-        setStatus(`Asal kabel: ${hit.label} kutub ${pickedPinLabel} (${pickedPort === "top" ? "Atas" : "Bawah"}) — ketuk kutub tujuan`);
+        setStatus(`Asal kabel: ${hit.label} kutub ${pickedPinLabel}${pickedLaneLabel} (${pickedPort === "top" ? "Atas" : "Bawah"}) — ketuk kutub tujuan`);
       } else {
         const startComp = state.components.find((x) => x.id === wireStartId);
         const startPort = wireStartPort || "bot";
-        if (startComp && !(startComp.id === hit.id && startPort === pickedPort)) {
+        const startLane = wireStartLane;
+        const sameExactTerminal = startComp && startComp.id === hit.id && startPort === pickedPort && startLane === pickedLane;
+        if (startComp && !sameExactTerminal) {
           pushHistory();
-          if (typeof is3PComp === "function" && is3PComp(startComp) && is3PComp(hit)) {
-            const names = typeof THREE_P_NAMES !== "undefined" ? THREE_P_NAMES : ["R", "S", "T"];
-            [0, 1, 2].forEach((laneIdx) => {
-              state.connections.push({
-                from: startComp.id,
-                fromPort: startPort,
-                to: hit.id,
-                toPort: pickedPort,
-                phase: "3P",
-                lane: laneIdx,
-                phaseName: names[laneIdx],
-              });
-            });
-            setStatus(`Terhubung 3 Kabel (R, S, T): ${startComp.label} → ${hit.label}`);
-          } else {
-            const ph = (startComp.type === "SINK_N" || hit.type === "SINK_N") ? "N" : "L1";
-            state.connections.push({
-              from: startComp.id,
-              fromPort: startPort,
-              to: hit.id,
-              toPort: pickedPort,
-              phase: ph,
-            });
-            const fromPin = getPortLabel(startComp, startPort);
-            setStatus(`Terhubung: ${startComp.label}[${fromPin}] → ${hit.label}[${pickedPinLabel}]`);
-          }
-                } else if (startComp && startComp.id === hit.id && startPort === pickedPort) {
+          const fLane = is3PComp(startComp) ? startLane : undefined;
+          const tLane = is3PComp(hit) ? pickedLane : undefined;
+          const laneForColor = fLane !== undefined ? fLane : tLane;
+          const ph = (startComp.type === "SINK_N" || hit.type === "SINK_N")
+            ? "N"
+            : (typeof laneForColor === "number" ? "3P" : "L1");
+          state.connections.push({
+            from: startComp.id,
+            fromPort: startPort,
+            fromLane: fLane,
+            to: hit.id,
+            toPort: pickedPort,
+            toLane: tLane,
+            lane: laneForColor,
+            phase: ph,
+            phaseName: typeof laneForColor === "number" ? THREE_P_NAMES[laneForColor] : undefined,
+          });
+          const fromPin = getPortLabel(startComp, startPort);
+          const fromLaneTxt = typeof fLane === "number" ? ` [${THREE_P_NAMES[fLane]}]` : "";
+          const toLaneTxt = typeof tLane === "number" ? ` [${THREE_P_NAMES[tLane]}]` : "";
+          setStatus(`Terhubung manual: ${startComp.label}[${fromPin}${fromLaneTxt}] → ${hit.label}[${pickedPinLabel}${toLaneTxt}]`);
+        } else if (sameExactTerminal) {
           setStatus("Kutub asal dan tujuan sama — pilih kutub lain");
         }
         wireStartId = null;
         wireStartPort = null;
+    wireStartLane = null;
+        wireStartLane = null;
       }
       return;
     }
@@ -1527,6 +1905,7 @@ if (btnPlay) {
   btnPlay.addEventListener("click", () => {
     isPlaying = !isPlaying;
     btnPlay.textContent = isPlaying ? "■ STOP" : "▶ PLAY";
+    btnPlay.classList.toggle("active", isPlaying);
     setStatus(isPlaying ? "Simulasi berjalan — tekan tombol/kontak untuk menguji" : "Simulasi dihentikan");
   });
 }
@@ -1535,6 +1914,7 @@ if (btnWire) {
     wireMode = !wireMode;
     wireStartId = null;
     wireStartPort = null;
+    wireStartLane = null;
     btnWire.classList.toggle("active", wireMode);
     setStatus(wireMode ? "Mode KABEL aktif" : "Mode KABEL nonaktif");
   });
@@ -1607,44 +1987,388 @@ if (btnDelComp) {
 
 const btnSaveJson = byId("menu-save-json");
 const btnLoadJson = byId("menu-load-json");
+const btnLoadLocal = byId("menu-load-local");
 const btnResetDef = byId("menu-reset-default");
 const btnClearWires = byId("menu-clear-wires");
 const btnClearAllMenu = byId("menu-clear-all");
 const fileJsonInput = byId("file-json-input");
 
+const LOCAL_SAVE_KEY = "simurelay_saved_json";
+
+function applyLoadedSchema(parsed, labelText) {
+  if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.components) || !Array.isArray(parsed.connections)) {
+    setStatus("Format JSON skema tidak valid");
+    return false;
+  }
+  pushHistory();
+  Object.keys(state).forEach((k) => {
+    if (!(k in parsed)) delete state[k];
+  });
+  Object.assign(state, parsed);
+  try { localStorage.setItem(LOCAL_SAVE_KEY, JSON.stringify(state)); } catch (e) {}
+  selectComponent(null);
+  if (typeof render === "function") {
+    try { render(); } catch (e) {}
+  }
+  setStatus(labelText || "Skema berhasil dimuat");
+  return true;
+}
+
+function sanitizeSchemaFileName(rawName) {
+  const cleaned = String(rawName || "")
+    .trim()
+    .replace(/[\\/:*?"<>|]+/g, "-")
+    .replace(/\s+/g, "-");
+  const base = cleaned || "simurelay-skema";
+  return base.toLowerCase().endsWith(".json") ? base : `${base}.json`;
+}
+
+/* ===================== SIMPAN / BUKA SKEMA (JSON) =====================
+   - APK (Capacitor): file disimpan ke penyimpanan privat aplikasi (folder "skema"),
+     PASTI berhasil di semua versi Android, tidak butuh izin, dan tetap ada
+     selama aplikasi tidak di-uninstall. Salinan tambahan dicoba ke Documents/SimuRelay.
+   - Browser biasa: unduh file .json seperti sebelumnya.
+   - Buka: pilih dari daftar skema tersimpan, atau pilih file .json dari perangkat. */
+
+const SCHEMA_DIR = "skema";
+
+function getFsPlugin() {
+  try {
+    const cap = window.Capacitor;
+    const fs = cap && cap.Plugins && cap.Plugins.Filesystem;
+    if (fs && typeof fs.writeFile === "function") return fs;
+  } catch (e) {}
+  return null;
+}
+
+function errText(e) {
+  return ((e && (e.message || String(e))) || "error").slice(0, 80);
+}
+
+async function fsSaveSchema(fileName, rawJson) {
+  const fs = getFsPlugin();
+  if (!fs) return { ok: false, reason: "Plugin Filesystem tidak tersedia" };
+  const result = { ok: false, reason: "", publicPath: "" };
+  try {
+    await fs.writeFile({
+      path: `${SCHEMA_DIR}/${fileName}`,
+      data: rawJson,
+      directory: "DATA",
+      encoding: "utf8",
+      recursive: true
+    });
+    result.ok = true;
+  } catch (e) {
+    result.reason = errText(e);
+  }
+  // Salinan tambahan ke folder Documents (opsional, bisa gagal di Android baru)
+  try {
+    await fs.writeFile({
+      path: `SimuRelay/${fileName}`,
+      data: rawJson,
+      directory: "DOCUMENTS",
+      encoding: "utf8",
+      recursive: true
+    });
+    result.publicPath = `Documents/SimuRelay/${fileName}`;
+  } catch (e) {}
+  return result;
+}
+
+async function fsListSchemas() {
+  const fs = getFsPlugin();
+  if (!fs) return [];
+  try {
+    const res = await fs.readdir({ path: SCHEMA_DIR, directory: "DATA" });
+    const files = (res && res.files) || [];
+    const list = files
+      .map((f) => (typeof f === "string" ? { name: f, mtime: 0 } : { name: f.name, mtime: Number(f.mtime) || 0 }))
+      .filter((f) => f.name && f.name.toLowerCase().endsWith(".json"));
+    list.sort((a, b) => b.mtime - a.mtime || a.name.localeCompare(b.name));
+    return list;
+  } catch (e) {
+    return [];
+  }
+}
+
+async function fsReadSchema(fileName) {
+  const fs = getFsPlugin();
+  if (!fs) throw new Error("Plugin Filesystem tidak tersedia");
+  const res = await fs.readFile({ path: `${SCHEMA_DIR}/${fileName}`, directory: "DATA", encoding: "utf8" });
+  let data = res && res.data;
+  if (data && typeof data !== "string" && typeof data.text === "function") data = await data.text();
+  return String(data || "");
+}
+
+async function fsDeleteSchema(fileName) {
+  const fs = getFsPlugin();
+  if (!fs) return;
+  await fs.deleteFile({ path: `${SCHEMA_DIR}/${fileName}`, directory: "DATA" });
+  try { await fs.deleteFile({ path: `SimuRelay/${fileName}`, directory: "DOCUMENTS" }); } catch (e) {}
+}
+
+function browserDownloadJson(fileName, rawJson) {
+  try {
+    const blob = new Blob([rawJson], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+/* ---------- dialog sederhana ---------- */
+function injectSchemaDialogStyle() {
+  if (document.getElementById("schema-dialog-style")) return;
+  const st = document.createElement("style");
+  st.id = "schema-dialog-style";
+  st.textContent = `
+  .sd-back{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9999;display:flex;align-items:center;justify-content:center;padding:14px}
+  .sd-box{width:100%;max-width:420px;max-height:85vh;display:flex;flex-direction:column;background:#141b18;border:1px solid #2f3d37;border-radius:10px;color:#e6ece9;overflow:hidden}
+  .sd-head{padding:10px 12px;font-weight:700;font-size:14px;border-bottom:1px solid #26312c;display:flex;justify-content:space-between;align-items:center}
+  .sd-body{padding:10px 12px;overflow:auto;display:flex;flex-direction:column;gap:8px}
+  .sd-body input{width:100%;padding:10px;border-radius:6px;border:1px solid #2f3d37;background:#0d1210;color:#e6ece9;font-size:14px}
+  .sd-body button,.sd-head button{background:#1d2723;color:#e6ece9;border:1px solid #2f3d37;border-radius:6px;padding:9px 10px;font-size:13px;font-weight:700}
+  .sd-primary{background:#1f4d34!important;border-color:#4be07a!important;color:#8bf7b3!important}
+  .sd-label{font-size:11px;color:#8fa299}
+  .sd-row{display:flex;gap:6px;align-items:stretch}
+  .sd-row .sd-file{flex:1;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .sd-del{color:#ff8a8a!important}
+  .sd-empty{font-size:12px;color:#8fa299;padding:4px 0}
+  `;
+  document.head.appendChild(st);
+}
+
+function openSchemaDialog(title, buildBody) {
+  injectSchemaDialogStyle();
+  const back = document.createElement("div");
+  back.className = "sd-back";
+  const box = document.createElement("div");
+  box.className = "sd-box";
+  const head = document.createElement("div");
+  head.className = "sd-head";
+  const t = document.createElement("span");
+  t.textContent = title;
+  const x = document.createElement("button");
+  x.textContent = "✕";
+  head.appendChild(t);
+  head.appendChild(x);
+  const body = document.createElement("div");
+  body.className = "sd-body";
+  box.appendChild(head);
+  box.appendChild(body);
+  back.appendChild(box);
+  document.body.appendChild(back);
+  const close = () => back.remove();
+  x.addEventListener("click", close);
+  back.addEventListener("click", (ev) => { if (ev.target === back) close(); });
+  buildBody(body, close);
+  return close;
+}
+
+function fmtTime(ms) {
+  if (!ms) return "";
+  try { return new Date(ms).toLocaleString("id-ID"); } catch (e) { return ""; }
+}
+
+/* ---------- SIMPAN ---------- */
+async function doSaveSchema(inputName, close) {
+  const fileName = sanitizeSchemaFileName(inputName);
+  const rawJson = JSON.stringify(state, null, 2);
+  try { localStorage.setItem(LOCAL_SAVE_KEY, rawJson); } catch (e) {}
+
+  if (getFsPlugin()) {
+    const r = await fsSaveSchema(fileName, rawJson);
+    if (r.ok) {
+      setStatus(`Tersimpan: ${fileName}` + (r.publicPath ? ` (+ ${r.publicPath})` : ""));
+      if (close) close();
+      return;
+    }
+    // gagal di penyimpanan aplikasi -> coba cara lain
+    const dl = browserDownloadJson(fileName, rawJson);
+    setStatus(`Gagal simpan file [${r.reason}]` + (dl ? "; coba unduh" : "; tersimpan lokal saja"));
+    if (close) close();
+    return;
+  }
+
+  const dl = browserDownloadJson(fileName, rawJson);
+  setStatus(dl ? `Diunduh: ${fileName}` : "Tersimpan ke lokal (unduh gagal)");
+  if (close) close();
+}
+
+async function saveSchemaToStorageAndFile() {
+  const existing = await fsListSchemas();
+  openSchemaDialog("SIMPAN SKEMA (JSON)", (body, close) => {
+    const lbl = document.createElement("div");
+    lbl.className = "sd-label";
+    lbl.textContent = "Nama file (.json otomatis ditambahkan)";
+    const inp = document.createElement("input");
+    inp.type = "text";
+    inp.value = "simurelay-skema";
+    inp.autocapitalize = "off";
+    const ok = document.createElement("button");
+    ok.className = "sd-primary";
+    ok.textContent = "Simpan";
+    ok.addEventListener("click", () => {
+      ok.disabled = true;
+      doSaveSchema(inp.value, close);
+    });
+    body.appendChild(lbl);
+    body.appendChild(inp);
+    body.appendChild(ok);
+    if (existing.length) {
+      const l2 = document.createElement("div");
+      l2.className = "sd-label";
+      l2.textContent = "Ketuk nama di bawah untuk menimpa file yang sudah ada:";
+      body.appendChild(l2);
+      existing.forEach((f) => {
+        const b = document.createElement("button");
+        b.textContent = f.name;
+        b.style.textAlign = "left";
+        b.addEventListener("click", () => { inp.value = f.name.replace(/\.json$/i, ""); });
+        body.appendChild(b);
+      });
+    }
+  });
+}
+
+/* ---------- BUKA ---------- */
+function openSchemaFromText(rawText, labelText) {
+  try {
+    const parsed = JSON.parse(String(rawText || "{}"));
+    return applyLoadedSchema(parsed, labelText);
+  } catch (e) {
+    setStatus("File JSON tidak valid");
+    return false;
+  }
+}
+
+async function loadSchemaDialog() {
+  if (!getFsPlugin()) {
+    if (fileJsonInput) fileJsonInput.click();
+    return;
+  }
+  const list = await fsListSchemas();
+  openSchemaDialog("BUKA SKEMA (JSON)", (body, close) => {
+    const pick = document.createElement("button");
+    pick.className = "sd-primary";
+    pick.textContent = "Pilih file .json dari perangkat…";
+    pick.addEventListener("click", () => {
+      close();
+      if (fileJsonInput) fileJsonInput.click();
+    });
+    body.appendChild(pick);
+
+    const lbl = document.createElement("div");
+    lbl.className = "sd-label";
+    lbl.textContent = "Skema tersimpan di aplikasi:";
+    body.appendChild(lbl);
+
+    if (!list.length) {
+      const em = document.createElement("div");
+      em.className = "sd-empty";
+      em.textContent = "Belum ada skema tersimpan.";
+      body.appendChild(em);
+    }
+    list.forEach((f) => {
+      const row = document.createElement("div");
+      row.className = "sd-row";
+      const b = document.createElement("button");
+      b.className = "sd-file";
+      b.textContent = f.name + (f.mtime ? `  · ${fmtTime(f.mtime)}` : "");
+      b.addEventListener("click", async () => {
+        try {
+          const txt = await fsReadSchema(f.name);
+          if (openSchemaFromText(txt, `Dimuat: ${f.name}`)) close();
+        } catch (e) {
+          setStatus(`Gagal membuka ${f.name} [${errText(e)}]`);
+        }
+      });
+      const d = document.createElement("button");
+      d.className = "sd-del";
+      d.textContent = "Hapus";
+      d.addEventListener("click", async () => {
+        if (!window.confirm(`Hapus ${f.name}?`)) return;
+        try {
+          await fsDeleteSchema(f.name);
+          row.remove();
+          setStatus(`Dihapus: ${f.name}`);
+        } catch (e) {
+          setStatus(`Gagal menghapus [${errText(e)}]`);
+        }
+      });
+      row.appendChild(b);
+      row.appendChild(d);
+      body.appendChild(row);
+    });
+  });
+}
+
 if (btnSaveJson) {
   btnSaveJson.addEventListener("click", () => {
-    try { localStorage.setItem("simurelay_saved_json", JSON.stringify(state)); } catch (e) {}
-    setStatus("Skema disimpan");
+    if (menuPanel) menuPanel.classList.add("hidden");
+    saveSchemaToStorageAndFile();
+  });
+}
+
+if (btnLoadLocal) {
+  btnLoadLocal.addEventListener("click", () => {
+    try {
+      const savedRaw = localStorage.getItem(LOCAL_SAVE_KEY);
+      if (!savedRaw) {
+        setStatus("Belum ada skema tersimpan di lokal");
+        return;
+      }
+      applyLoadedSchema(JSON.parse(savedRaw), "Skema lokal berhasil dibuka");
+    } catch (e) {
+      setStatus("Gagal membuka skema tersimpan lokal");
+    }
     if (menuPanel) menuPanel.classList.add("hidden");
   });
 }
+
 if (btnLoadJson) {
   btnLoadJson.addEventListener("click", () => {
-    if (fileJsonInput) fileJsonInput.click();
+    if (menuPanel) menuPanel.classList.add("hidden");
+    loadSchemaDialog();
   });
 }
+
 if (fileJsonInput) {
+  // terima semua tipe file: pemilih file Android sering menolak .json jika dibatasi
+  fileJsonInput.setAttribute("accept", "*/*");
   fileJsonInput.addEventListener("change", (ev) => {
     const f = ev.target.files && ev.target.files[0];
     if (!f) return;
     const r = new FileReader();
-    r.onload = () => {
-      try {
-        const parsed = JSON.parse(String(r.result || "{}"));
-        if (Array.isArray(parsed.components) && Array.isArray(parsed.connections)) {
-          pushHistory();
-          state = parsed;
-          selectComponent(null);
-          setStatus(`Dimuat: ${f.name}`);
+    r.onload = async () => {
+      const text = String(r.result || "{}");
+      if (openSchemaFromText(text, `Dimuat: ${f.name}`)) {
+        // salin ke penyimpanan aplikasi agar muncul di daftar berikutnya
+        if (getFsPlugin()) {
+          try { await fsSaveSchema(sanitizeSchemaFileName(f.name), text); } catch (e) {}
         }
-      } catch (e) { setStatus("File JSON tidak valid"); }
+      }
       if (menuPanel) menuPanel.classList.add("hidden");
       fileJsonInput.value = "";
     };
     r.readAsText(f);
   });
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    try { localStorage.setItem(LOCAL_SAVE_KEY, JSON.stringify(state)); } catch (e) {}
+  }
+});
+
 if (btnResetDef) {
   btnResetDef.addEventListener("click", () => {
     pushHistory();
@@ -1683,6 +2407,7 @@ document.querySelectorAll("#library-panel button[data-type]").forEach((btn) => {
       id: nextId(type),
       type,
       label,
+      color: btn.getAttribute("data-color") || undefined,
       pinTop: btn.getAttribute("data-pin-top") || defs.top,
       pinBot: btn.getAttribute("data-pin-bot") || defs.bot,
       x: 220,
