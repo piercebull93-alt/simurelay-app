@@ -2043,10 +2043,10 @@ async function tryWriteToAndroidDownload(fileName, rawJson) {
 
     const base64Data = btoa(unescape(encodeURIComponent(rawJson)));
     const targets = [
-      { path: `Download/${fileName}`, directory: "EXTERNAL_STORAGE", label: `Download/${fileName}` },
-      { path: `Downloads/${fileName}`, directory: "EXTERNAL_STORAGE", label: `Downloads/${fileName}` },
       { path: `Download/${fileName}`, directory: "DOCUMENTS", label: `Documents/Download/${fileName}` },
-      { path: fileName, directory: "DOCUMENTS", label: `Documents/${fileName}` }
+      { path: fileName, directory: "DOCUMENTS", label: `Documents/${fileName}` },
+      { path: `Download/${fileName}`, directory: "EXTERNAL_STORAGE", label: `Download/${fileName}` },
+      { path: `Downloads/${fileName}`, directory: "EXTERNAL_STORAGE", label: `Downloads/${fileName}` }
     ];
 
     for (const t of targets) {
