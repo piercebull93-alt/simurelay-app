@@ -2043,14 +2043,24 @@ async function tryWriteToAndroidDownload(fileName, rawJson) {
 
     const base64Data = btoa(unescape(encodeURIComponent(rawJson)));
     const targets = [
-      { path: `Download/${fileName}`, directory: "DOCUMENTS", label: `Documents/Download/${fileName}` },
-      { path: fileName, directory: "DOCUMENTS", label: `Documents/${fileName}` },
-      { path: `Download/${fileName}`, directory: "EXTERNAL_STORAGE", label: `Download/${fileName}` },
-      { path: `Downloads/${fileName}`, directory: "EXTERNAL_STORAGE", label: `Downloads/${fileName}` }
+      { dirPath: "Download", path: `Download/${fileName}`, directory: "EXTERNAL_STORAGE", label: `Download/${fileName}` },
+      { dirPath: "Downloads", path: `Downloads/${fileName}`, directory: "EXTERNAL_STORAGE", label: `Downloads/${fileName}` },
+      { dirPath: "Download", path: `Download/${fileName}`, directory: "DOCUMENTS", label: `Documents/Download/${fileName}` },
+      { dirPath: "", path: fileName, directory: "DOCUMENTS", label: `Documents/${fileName}` },
+      { dirPath: "", path: fileName, directory: "EXTERNAL_STORAGE", label: `Storage/${fileName}` }
     ];
 
     for (const t of targets) {
       try {
+        if (t.dirPath && typeof fsPlugin.mkdir === "function") {
+          try {
+            await fsPlugin.mkdir({
+              path: t.dirPath,
+              directory: t.directory,
+              recursive: true
+            });
+          } catch (e) {}
+        }
         await fsPlugin.writeFile({
           path: t.path,
           data: base64Data,
