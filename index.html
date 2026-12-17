@@ -25,13 +25,18 @@
         <button id="close-menu">✕</button>
       </div>
       <div class="drawer-body">
+        <button id="menu-save-slot">Simpan Skema ke Daftar</button>
+        <button id="menu-save-json">Simpan Skema (JSON)</button>
+        <button id="menu-load-json">Muat File Skema (JSON)</button>
+        <button id="menu-load-local">Muat Skema Terakhir (Lokal)</button>
         <button id="menu-reset-default">Muat Contoh Rangkaian Awal</button>
         <button id="menu-clear-wires">Hapus Semua Kabel</button>
         <button id="menu-clear-all">Bersihkan Kanvas</button>
-        <button id="menu-save-json">Simpan Skema (JSON)</button>
-        <button id="menu-load-json">Muat Skema (JSON)</button>
-        <button id="menu-load-local">Muat Skema Tersimpan (Lokal)</button>
         <input id="file-json-input" type="file" accept=".json,application/json" class="hidden" />
+        <div class="schema-list-section">
+          <div class="schema-list-title">DAFTAR SKEMA TERSIMPAN</div>
+          <div id="saved-schema-list" class="schema-list"></div>
+        </div>
       </div>
     </aside>
 

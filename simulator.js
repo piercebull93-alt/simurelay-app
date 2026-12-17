@@ -1985,6 +1985,7 @@ if (btnDelComp) {
   });
 }
 
+const btnSaveSlot = byId("menu-save-slot");
 const btnSaveJson = byId("menu-save-json");
 const btnLoadJson = byId("menu-load-json");
 const btnLoadLocal = byId("menu-load-local");
@@ -1994,6 +1995,192 @@ const btnClearAllMenu = byId("menu-clear-all");
 const fileJsonInput = byId("file-json-input");
 
 const LOCAL_SAVE_KEY = "simurelay_saved_json";
+const SCHEMA_INDEX_KEY = "simurelay_schema_index_v1";
+const SCHEMA_ITEM_PREFIX = "simurelay_schema_v1_";
+const ACTIVE_SCHEMA_ID_KEY = "simurelay_active_schema_id_v1";
+
+function readSchemaIndex() {
+  try {
+    const raw = localStorage.getItem(SCHEMA_INDEX_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function writeSchemaIndex(list) {
+  try {
+    localStorage.setItem(SCHEMA_INDEX_KEY, JSON.stringify(list));
+  } catch (e) {}
+}
+
+function makeSchemaId() {
+  return "skm_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6);
+}
+
+function buildPortableSchemaPayload(name, id = null) {
+  const cleanName = String(name || "Skema Tanpa Nama").trim() || "Skema Tanpa Nama";
+  const nowIso = new Date().toISOString();
+  const serialState = JSON.parse(JSON.stringify(state || { components: [], connections: [] }));
+  return {
+    schemaFormat: "simurelay-apk-v1",
+    id: id || makeSchemaId(),
+    name: cleanName,
+    updatedAt: nowIso,
+    components: Array.isArray(serialState.components) ? serialState.components : [],
+    connections: Array.isArray(serialState.connections) ? serialState.connections : []
+  };
+}
+
+function upsertSchemaToLocalList(name, existingId = null) {
+  const payload = buildPortableSchemaPayload(name, existingId);
+  try {
+    localStorage.setItem(SCHEMA_ITEM_PREFIX + payload.id, JSON.stringify(payload));
+    localStorage.setItem(LOCAL_SAVE_KEY, JSON.stringify(payload));
+    localStorage.setItem(ACTIVE_SCHEMA_ID_KEY, payload.id);
+  } catch (e) {
+    return null;
+  }
+
+  const index = readSchemaIndex();
+  const meta = { id: payload.id, name: payload.name, updatedAt: payload.updatedAt };
+  const idx = index.findIndex((x) => x.id === payload.id);
+  if (idx >= 0) index[idx] = meta;
+  else index.unshift(meta);
+  writeSchemaIndex(index);
+  renderSavedSchemaList();
+  return payload;
+}
+
+function loadSchemaFromLocalById(id) {
+  try {
+    const raw = localStorage.getItem(SCHEMA_ITEM_PREFIX + id);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    try { localStorage.setItem(ACTIVE_SCHEMA_ID_KEY, id); } catch (e) {}
+    return parsed;
+  } catch (e) {
+    return null;
+  }
+}
+
+function renameSchemaInLocal(id, newName) {
+  const clean = String(newName || "").trim();
+  if (!clean) return false;
+  try {
+    const raw = localStorage.getItem(SCHEMA_ITEM_PREFIX + id);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    parsed.name = clean;
+    parsed.updatedAt = new Date().toISOString();
+    localStorage.setItem(SCHEMA_ITEM_PREFIX + id, JSON.stringify(parsed));
+
+    const nextIdx = readSchemaIndex().map((item) =>
+      item.id === id ? { ...item, name: clean, updatedAt: parsed.updatedAt } : item
+    );
+    writeSchemaIndex(nextIdx);
+    renderSavedSchemaList();
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function deleteSchemaFromLocal(id) {
+  try {
+    localStorage.removeItem(SCHEMA_ITEM_PREFIX + id);
+  } catch (e) {}
+  const nextIdx = readSchemaIndex().filter((item) => item.id !== id);
+  writeSchemaIndex(nextIdx);
+  try {
+    if (localStorage.getItem(ACTIVE_SCHEMA_ID_KEY) === id) {
+      localStorage.removeItem(ACTIVE_SCHEMA_ID_KEY);
+    }
+  } catch (e) {}
+  renderSavedSchemaList();
+}
+
+function renderSavedSchemaList() {
+  const container = byId("saved-schema-list");
+  if (!container) return;
+  const list = readSchemaIndex().sort(
+    (a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0)
+  );
+  let activeId = "";
+  try { activeId = localStorage.getItem(ACTIVE_SCHEMA_ID_KEY) || ""; } catch (e) {}
+
+  container.innerHTML = "";
+  if (!list.length) {
+    const empty = document.createElement("div");
+    empty.className = "schema-empty";
+    empty.textContent = "Belum ada skema tersimpan di daftar.";
+    container.appendChild(empty);
+    return;
+  }
+
+  list.forEach((item) => {
+    const card = document.createElement("div");
+    card.className = "schema-item" + (item.id === activeId ? " is-active" : "");
+
+    const titleEl = document.createElement("div");
+    titleEl.className = "schema-item-name";
+    titleEl.textContent = item.name || "Skema";
+
+    const metaEl = document.createElement("div");
+    metaEl.className = "schema-item-meta";
+    const dt = item.updatedAt ? new Date(item.updatedAt) : null;
+    metaEl.textContent = dt && !isNaN(dt.getTime())
+      ? dt.toLocaleString("id-ID", { dateStyle: "short", timeStyle: "short" })
+      : "Tersimpan lokal";
+
+    const actions = document.createElement("div");
+    actions.className = "schema-item-actions";
+
+    const btnOpen = document.createElement("button");
+    btnOpen.type = "button";
+    btnOpen.textContent = "Buka";
+    btnOpen.addEventListener("click", () => {
+      const loaded = loadSchemaFromLocalById(item.id);
+      if (loaded && applyLoadedSchema(loaded, `Dibuka: ${item.name}`)) {
+        renderSavedSchemaList();
+        if (menuPanel) menuPanel.classList.add("hidden");
+      } else {
+        setStatus("Gagal membuka skema tersimpan");
+      }
+    });
+
+    const btnRename = document.createElement("button");
+    btnRename.type = "button";
+    btnRename.textContent = "Ganti";
+    btnRename.addEventListener("click", () => {
+      const nextName = window.prompt("Nama baru skema:", item.name || "");
+      if (nextName !== null && renameSchemaInLocal(item.id, nextName)) {
+        setStatus(`Nama skema diubah menjadi "${nextName.trim()}"`);
+      }
+    });
+
+    const btnDel = document.createElement("button");
+    btnDel.type = "button";
+    btnDel.textContent = "Hapus";
+    btnDel.addEventListener("click", () => {
+      const ok = window.confirm(`Hapus skema "${item.name}" dari daftar lokal?`);
+      if (ok) {
+        deleteSchemaFromLocal(item.id);
+        setStatus(`Skema "${item.name}" dihapus`);
+      }
+    });
+
+    actions.appendChild(btnOpen);
+    actions.appendChild(btnRename);
+    actions.appendChild(btnDel);
+
+    card.appendChild(titleEl);
+    card.appendChild(metaEl);
+    card.appendChild(actions);
+    container.appendChild(card);
+  });
+}
 
 function applyLoadedSchema(parsed, labelText) {
   if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.components) || !Array.isArray(parsed.connections)) {
@@ -2086,8 +2273,11 @@ async function saveSchemaToStorageAndFile() {
     return;
   }
 
-  const fileName = sanitizeSchemaFileName(inputName);
-  const rawJson = JSON.stringify(state, null, 2);
+  const schemaTitle = String(inputName).trim() || "simurelay-skema";
+  const fileName = sanitizeSchemaFileName(schemaTitle);
+  const portablePayload = buildPortableSchemaPayload(schemaTitle);
+  upsertSchemaToLocalList(schemaTitle, portablePayload.id);
+  const rawJson = JSON.stringify(portablePayload, null, 2);
   let savedLocal = false;
   let downloaded = false;
 
@@ -2128,6 +2318,37 @@ async function saveSchemaToStorageAndFile() {
     setStatus("JSON skema ditampilkan untuk disalin");
   }
 }
+
+if (btnSaveSlot) {
+  btnSaveSlot.addEventListener("click", () => {
+    let activeName = "Skema Baru";
+    try {
+      const activeId = localStorage.getItem(ACTIVE_SCHEMA_ID_KEY) || "";
+      const found = readSchemaIndex().find((x) => x.id === activeId);
+      if (found && found.name) activeName = found.name;
+    } catch (e) {}
+    const chosenName = window.prompt("Simpan skema ke daftar dengan nama:", activeName);
+    if (chosenName === null) {
+      setStatus("Simpan ke daftar dibatalkan");
+      return;
+    }
+    const saved = upsertSchemaToLocalList(chosenName);
+    if (saved) {
+      setStatus(`Tersimpan ke daftar: ${saved.name}`);
+      if (menuPanel) menuPanel.classList.add("hidden");
+    } else {
+      setStatus("Gagal menyimpan ke daftar lokal");
+    }
+  });
+}
+
+const btnMenuToggle = byId("btn-menu");
+if (btnMenuToggle) {
+  btnMenuToggle.addEventListener("click", () => {
+    renderSavedSchemaList();
+  });
+}
+renderSavedSchemaList();
 
 if (btnSaveJson) {
   btnSaveJson.addEventListener("click", () => {
@@ -2178,7 +2399,12 @@ if (fileJsonInput) {
     r.onload = () => {
       try {
         const parsed = JSON.parse(String(r.result || "{}"));
-        applyLoadedSchema(parsed, `Dimuat: ${f.name}`);
+        if (applyLoadedSchema(parsed, `Dimuat: ${f.name}`)) {
+          const baseTitle = (parsed && typeof parsed.name === "string" && parsed.name.trim())
+            ? parsed.name.trim()
+            : String(f.name || "Skema Impor").replace(/\.json$/i, "");
+          upsertSchemaToLocalList(baseTitle);
+        }
       } catch (e) {
         setStatus("File JSON tidak valid");
       }

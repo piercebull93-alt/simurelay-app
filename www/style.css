@@ -241,3 +241,109 @@ html, body, #app {
 .hidden {
   display: none !important;
 }
+
+/* LIBRARY: SCROLL VERTIKAL TANPA LIPATAN */
+#library-panel {
+  overflow: hidden;
+}
+
+#library-panel .drawer-header {
+  flex: 0 0 auto;
+}
+
+#library-panel .library-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
+#library-panel .lib-group {
+  flex: 0 0 auto;
+}
+
+#library-panel .lib-group summary {
+  pointer-events: none;
+  cursor: default;
+}
+
+#library-panel .lib-group summary::after {
+  content: none;
+}
+
+
+.topbar button.active {
+  background: #1f4d34;
+  border-color: #4be07a;
+  color: #8bf7b3;
+}
+
+
+/* MULTI-SCHEMA APK STYLES */
+.schema-list-section {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid #283630;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.schema-list-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  color: #79b8ff;
+}
+
+.schema-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.schema-item {
+  background: #151d1a;
+  border: 1px solid #2b3a34;
+  border-radius: 7px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.schema-item.is-active {
+  border-color: #4be07a;
+}
+
+.schema-item-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: #eef4f1;
+  word-break: break-word;
+}
+
+.schema-item-meta {
+  font-size: 10.5px;
+  color: #93a39c;
+}
+
+.schema-item-actions {
+  display: flex;
+  gap: 5px;
+}
+
+.drawer-body .schema-item-actions button {
+  flex: 1 1 0;
+  text-align: center;
+  padding: 6px 6px;
+  font-size: 11px;
+}
+
+.schema-empty {
+  font-size: 11.5px;
+  color: #8c9d96;
+  padding: 4px 2px;
+}
