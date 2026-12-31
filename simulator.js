@@ -2228,13 +2228,19 @@ async function tryWriteToAndroidDownload(fileName, rawJson) {
       } catch (e) {}
     }
 
-    const base64Data = btoa(unescape(encodeURIComponent(rawJson)));
+    const bytes = new TextEncoder().encode(rawJson);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    }
+    const base64Data = btoa(bin);
+
     const targets = [
-      { dirPath: "Download", path: `Download/${fileName}`, directory: "EXTERNAL_STORAGE", label: `Download/${fileName}` },
-      { dirPath: "Downloads", path: `Downloads/${fileName}`, directory: "EXTERNAL_STORAGE", label: `Downloads/${fileName}` },
-      { dirPath: "Download", path: `Download/${fileName}`, directory: "DOCUMENTS", label: `Documents/Download/${fileName}` },
+      { dirPath: "SimuRelay", path: `SimuRelay/${fileName}`, directory: "DOCUMENTS", label: `Documents/SimuRelay/${fileName}` },
       { dirPath: "", path: fileName, directory: "DOCUMENTS", label: `Documents/${fileName}` },
-      { dirPath: "", path: fileName, directory: "EXTERNAL_STORAGE", label: `Storage/${fileName}` }
+      { dirPath: "Download", path: `Download/${fileName}`, directory: "EXTERNAL_STORAGE", label: `Download/${fileName}` },
+      { dirPath: "SimuRelay", path: `SimuRelay/${fileName}`, directory: "DATA", label: `AppData/SimuRelay/${fileName}` },
+      { dirPath: "SimuRelay", path: `SimuRelay/${fileName}`, directory: "CACHE", label: `Cache/SimuRelay/${fileName}` }
     ];
 
     for (const t of targets) {
@@ -2256,11 +2262,11 @@ async function tryWriteToAndroidDownload(fileName, rawJson) {
         });
         return { ok: true, path: t.label };
       } catch (e) {
-        lastErr = (e && (e.message || String(e))) || "gagal tulis";
+        lastErr = (e && (e.message || e.code || String(e))) || "gagal tulis";
       }
     }
   } catch (e) {
-    lastErr = (e && (e.message || String(e))) || "error tidak dikenal";
+    lastErr = (e && (e.message || e.code || String(e))) || "error tidak dikenal";
   }
   return { ok: false, reason: lastErr };
 }
