@@ -2211,7 +2211,7 @@ function sanitizeSchemaFileName(rawName) {
 }
 
 async function tryWriteToAndroidDownload(fileName, rawJson) {
-  let lastErr = "";
+  const errors = [];
   try {
     const cap = window.Capacitor;
     const fsPlugin = cap && cap.Plugins && cap.Plugins.Filesystem;
@@ -2225,7 +2225,9 @@ async function tryWriteToAndroidDownload(fileName, rawJson) {
         if (perm && perm.publicStorage !== "granted") {
           await fsPlugin.requestPermissions();
         }
-      } catch (e) {}
+      } catch (e) {
+        errors.push(`perm:${(e && (e.code || e.message)) || "err"}`);
+      }
     }
 
     const bytes = new TextEncoder().encode(rawJson);
@@ -2262,13 +2264,14 @@ async function tryWriteToAndroidDownload(fileName, rawJson) {
         });
         return { ok: true, path: t.label };
       } catch (e) {
-        lastErr = (e && (e.message || e.code || String(e))) || "gagal tulis";
+        const code = (e && (e.code || e.message || e.errorMessage || JSON.stringify(e))) || "gagal";
+        errors.push(`${t.directory}=${String(code).slice(0, 32)}`);
       }
     }
   } catch (e) {
-    lastErr = (e && (e.message || e.code || String(e))) || "error tidak dikenal";
+    errors.push(`outer=${String((e && (e.code || e.message)) || e).slice(0, 40)}`);
   }
-  return { ok: false, reason: lastErr };
+  return { ok: false, reason: errors.join(" | ") || "gagal tulis" };
 }
 
 async function saveSchemaToStorageAndFile() {
