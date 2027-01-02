@@ -170,6 +170,7 @@ function toWorld(sx, sy) {
 // - NC / PB_NC / TIMER_NC: before (aktif=false) -> tertutup siku; after (aktif=true) -> terbuka
 function isContactClosed(comp, energizedTags, activeTimers) {
   if (!comp) return false;
+  if (comp.type === "AKI") return false;
   const tag = extractTag(comp.label);
   const t = String(comp.type || "");
   const isNC = t.includes("NC") || (String(comp.pinTop) === "1" && String(comp.pinBot) === "2");
@@ -352,6 +353,9 @@ function evaluateCircuit() {
             phaseQueue.push(k);
           }
         });
+      } else if (c.type === "AKI") {
+        phaseNodes.add(portKey(c.id, "top")); phaseQueue.push(portKey(c.id, "top"));
+        neutralNodes.add(portKey(c.id, "bot")); neutralQueue.push(portKey(c.id, "bot"));
       } else if (c.type === "SINK_N") {
         [portKey(c.id, "top"), portKey(c.id, "bot")].forEach((k) => {
           if (!neutralNodes.has(k)) {
@@ -863,7 +867,7 @@ function drawBentuk1Open(cx, pTopY, pBotY, z) {
 function drawBentuk2Closed(cx, pTopY, pBotY, z) {
   const span = pBotY - pTopY;
   const elbowY = pTopY + span * 0.44;
-  const rightX = cx + 9 * z;
+  const rightX = cx - 9 * z;
   const bendY = pTopY + span * 0.72;
 
   ctx.beginPath();
@@ -885,8 +889,8 @@ function drawComponent(c, energizedTags, activeTimers) {
   const botY = sy + sh;
 
   ctx.save();
-  ctx.strokeStyle = c.energized ? "#4be07a" : "#cfd8d3";
-  ctx.fillStyle = c.energized ? "#4be07a" : "#cfd8d3";
+  ctx.strokeStyle = c.energized ? "#ff3b30" : "#cfd8d3";
+  ctx.fillStyle = c.energized ? "#ff3b30" : "#cfd8d3";
   ctx.lineWidth = Math.max(1.8, 2.3 * zoom);
 
   if (c.type === "SOURCE_L1") {
@@ -906,6 +910,7 @@ function drawComponent(c, energizedTags, activeTimers) {
     lanes.forEach((dx, i) => {
       const lx = cx + dx * zoom;
       const ly = sy + sh * 0.42;
+      ctx.strokeStyle = ctx.fillStyle = ["#ff3b30", "#ffd166", "#4be07a"][i];
       ctx.beginPath();
       ctx.arc(lx, ly, 7 * zoom, 0, Math.PI * 2);
       ctx.stroke();
@@ -937,7 +942,7 @@ function drawComponent(c, energizedTags, activeTimers) {
       // Kontak NO berjejer tiga: engsel atas bersih, bilah terbuka (OFF) / menyambung (ON)
       ctx.beginPath();
       ctx.arc(lx, pTopY, 2 * zoom, 0, Math.PI * 2);
-      ctx.fillStyle = closed ? "#4be07a" : "#dce6e1";
+      ctx.fillStyle = closed ? "#ff3b30" : "#dce6e1";
       ctx.fill();
 
       drawMcbSymbol(lx, pTopY, pBotY, closed, zoom, 0.55);
@@ -1055,7 +1060,7 @@ function drawComponent(c, energizedTags, activeTimers) {
       ctx.fillStyle = "#dce6e1";
       ctx.fillText(topPins[i], lx - 6 * zoom, pTopY - 4 * zoom);
       ctx.fillText(botPins[i], lx - 6 * zoom, pBotY + 6 * zoom);
-      ctx.fillStyle = c.energized ? "#4be07a" : "#cfd8d3";
+      ctx.fillStyle = c.energized ? "#ff3b30" : "#cfd8d3";
     });
 
     // Garis penghubung mekanis antar 3 kontak utama NO
@@ -1228,9 +1233,17 @@ function drawComponent(c, energizedTags, activeTimers) {
     ctx.arc(cx, sy + sh * 0.69, 2 * zoom, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
-} else if (c.type === "SINK_N") {
-    ctx.strokeStyle = "#4da6ff";
-    ctx.fillStyle = "#7cc0ff";
+} else if (c.type === "AKI") {
+    ctx.strokeRect(cx - 15 * zoom, sy + sh * 0.24, 30 * zoom, sh * 0.52);
+    ctx.font = `bold ${10 * zoom}px sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#ff3b30"; ctx.fillText("+", cx, sy + sh * 0.34);
+    ctx.fillStyle = "#dce6e1"; ctx.fillText("12V", cx, sy + sh * 0.5);
+    ctx.fillText("−", cx, sy + sh * 0.66);
+  } else if (c.type === "SINK_N") {
+    ctx.strokeStyle = isPlaying ? "#4da6ff" : "#ffffff";
+    ctx.fillStyle = isPlaying ? "#7cc0ff" : "#ffffff";
     ctx.beginPath();
     ctx.arc(cx, sy + sh * 0.5, 13 * zoom, 0, Math.PI * 2);
     ctx.stroke();
@@ -1354,7 +1367,7 @@ function drawComponent(c, energizedTags, activeTimers) {
       const actY = sy + sh * 0.52;
       ctx.beginPath();
       ctx.moveTo(cx - 14 * zoom, actY);
-      ctx.lineTo(cx - 8 * zoom, actY);
+      ctx.lineTo(cx - (closed ? 6 : 8) * zoom, actY);
       ctx.moveTo(cx - 14 * zoom, actY - 4 * zoom);
       ctx.lineTo(cx - 14 * zoom, actY + 4 * zoom);
       ctx.stroke();
@@ -1371,13 +1384,17 @@ function drawComponent(c, energizedTags, activeTimers) {
   }
 
   if (!isPushButton(c.type)) {
-    const labelText = c.type === "LAMP" ? "" : (isAuxContact(c.type) ? formatOriginCode(c.label) : c.label);
+    const labelText = c.type === "LAMP" ? "" : (isAuxContact(c.type) && !/^relay/i.test(c.label) ? formatOriginCode(c.label) : c.label);
     if (labelText) {
       ctx.fillStyle = "#dce6e1";
       ctx.font = `${11 * zoom}px sans-serif`;
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
-      ctx.fillText(labelText, sx + sw + 22 * zoom, sy + sh * 0.5);
+      const _ka = (c.type === "NO" || c.type === "NC" || c.type === "COIL") && /^(-?KA\d+|relay\b)/i.test(c.label); /* NAMA-RELAY */
+      if (_ka) {
+        ctx.fillText(c.label.replace(/^-?KA1\b.*$/, "Relay").replace(/^-?KA(\d+).*$/, "Relay $1"), sx + sw + 22 * zoom, sy + sh * 0.5 - 7 * zoom);
+        ctx.fillText(c.type === "COIL" ? "Koil 12V" : c.type + " " + c.pinTop + "-" + c.pinBot, sx + sw + 22 * zoom, sy + sh * 0.5 + 7 * zoom);
+      } else ctx.fillText(labelText, sx + sw + 22 * zoom, sy + sh * 0.5);
     }
   }
 
@@ -1418,10 +1435,10 @@ function drawComponent(c, energizedTags, activeTimers) {
   } else if (c.type === "SINK_N") {
     _portPts = [[_dotX, _dotTopY]];
   }
-  _portPts.forEach(([dx, dy]) => {
+  _portPts.forEach(([dx, dy], i) => {
     ctx.beginPath();
     ctx.arc(dx, dy, _dotR, 0, Math.PI * 2);
-    ctx.fillStyle = c.energized ? "#4be07a" : "#ffd166";
+    ctx.fillStyle = c.type === "SOURCE_3P" ? ["#ff3b30", "#ffd166", "#4be07a"][i] : (c.energized ? "#ff3b30" : "#ffffff"); /* WARNA-ARUS */
     ctx.fill();
     ctx.strokeStyle = "#0b110e";
     ctx.stroke();
@@ -1466,20 +1483,22 @@ function draw() {
     const _lnDisp = conn.fromLane !== undefined ? conn.fromLane : conn.lane;
     const pName = conn.phaseName || (typeof _lnDisp === "number" ? THREE_P_NAMES[_lnDisp] : null);
     if (isNeutral) {
-      ctx.strokeStyle = isLive ? "#7cc0ff" : "#3b82f6";
+      ctx.strokeStyle = !isPlaying ? "#8fa098" : (isLive ? "#7cc0ff" : "#3b82f6");
       ctx.lineWidth = Math.max(1.6, 2.2 * zoom);
     } else if (conn.phase === "3P" || pName) {
-      ctx.strokeStyle = isLive ? "#4be07a" : (pName === "R" ? "#ff7b7b" : (pName === "S" ? "#ffd166" : "#7cc0ff"));
+      const _f = pName === "R" ? 0 : (pName === "S" ? 1 : 2);
+      ctx.strokeStyle = (isPlaying && !isLive ? ["#7a3b3b", "#7a6633", "#2f6e46"] : ["#ff3b30", "#ffd166", "#4be07a"])[_f];
       ctx.lineWidth = Math.max(1.5, 2 * zoom);
     } else {
-      ctx.strokeStyle = isLive ? "#4be07a" : "#8fa098";
+      ctx.strokeStyle = isLive ? "#ff3b30" : "#8fa098";
       ctx.lineWidth = Math.max(1.5, 2 * zoom);
     }
+    if (window.__korslet && window.__korslet.has(typeof conn._rawIdx === "number" ? conn._rawIdx : idx)) {
+      ctx.strokeStyle = Math.floor(performance.now() / 300) % 2 ? (window.__acdc ? "#ff9100" : "#b84dff") : (window.__acdc ? "#a65300" : "#6a1b9a");
+      ctx.lineWidth = Math.max(2.6, 3.4 * zoom);
+    }
     ctx.beginPath();
-    ctx.moveTo(ax, ay);
-    ctx.lineTo(e1x, e1y);
-    ctx.lineTo(e2x, e2y);
-    ctx.lineTo(bx, by);
+    p.pts.forEach(([x, y], k) => { const [qx, qy] = toScreen(x, y); if (k) ctx.lineTo(qx, qy); else ctx.moveTo(qx, qy); });
     ctx.stroke();
 
     const midX = (e1x + e2x) * 0.5;
@@ -1488,15 +1507,12 @@ function draw() {
       ctx.strokeStyle = "#ffd166";
       ctx.lineWidth = Math.max(2.6, 3.6 * zoom);
       ctx.beginPath();
-      ctx.moveTo(ax, ay);
-      ctx.lineTo(e1x, e1y);
-      ctx.lineTo(e2x, e2y);
-      ctx.lineTo(bx, by);
+      p.pts.forEach(([x, y], k) => { const [qx, qy] = toScreen(x, y); if (k) ctx.lineTo(qx, qy); else ctx.moveTo(qx, qy); });
       ctx.stroke();
       ctx.restore();
     }
     ctx.beginPath();
-    ctx.arc(midX, e1y, Math.max(3.2, 4 * zoom), 0, Math.PI * 2);
+    ctx.arc(midX, e1y, 0, 0, Math.PI * 2);
     ctx.fillStyle = !isPlaying ? "#ffffff" : (dragConnObj === conn ? "#ffd166" : (isNeutral ? "#7cc0ff" : "#4be07a"));
     ctx.fill();
     ctx.restore();
@@ -1710,7 +1726,17 @@ function _getWirePtsWorld(conn, a, b) {
   const dx = Number(conn.bendDx || 0);
   const dy = Number(conn.bendDy || 0);
   const midY = (awy + bwy) / 2 + dy;
-  return { awx, awy, e1x: awx + dx, e2x: bwx + dx, midY, bwx, bwy };
+  const e1x = awx + dx, e2x = bwx + dx;
+  let pts;
+  if (dx === 0) {
+    pts = [[awx, awy], [awx, midY], [bwx, midY], [bwx, bwy]];
+  } else {
+    // digeser ke samping: buat siku, semua ruas tetap tegak / datar
+    const ya = awy + (aPort === "top" ? -18 : 18);
+    const yb = bwy + (bPort === "top" ? -18 : 18);
+    pts = [[awx, awy], [awx, ya], [e1x, ya], [e1x, midY], [e2x, midY], [e2x, yb], [bwx, yb], [bwx, bwy]];
+  }
+  return { awx, awy, e1x, e2x, midY, bwx, bwy, pts };
 }
 
 function _hitWireWorld(wx, wy, tol) {
@@ -1721,10 +1747,9 @@ function _hitWireWorld(wx, wy, tol) {
     const b = state.components.find((x) => x.id === conn.to);
     if (!a || !b) continue;
     const p = _getWirePtsWorld(conn, a, b);
-    const d1 = _distSeg(wx, wy, p.awx, p.awy, p.e1x, p.midY);
-    const d2 = _distSeg(wx, wy, p.e1x, p.midY, p.e2x, p.midY);
-    const d3 = _distSeg(wx, wy, p.e2x, p.midY, p.bwx, p.bwy);
-    if (Math.min(d1, d2, d3) <= tol) return conn;
+    for (let k = 1; k < p.pts.length; k++) {
+      if (_distSeg(wx, wy, p.pts[k - 1][0], p.pts[k - 1][1], p.pts[k][0], p.pts[k][1]) <= tol) return conn;
+    }
   }
   return null;
 }
@@ -2660,5 +2685,301 @@ window.addEventListener('DOMContentLoaded', () => {
     var blob = blobs.get(this.href);
     if (blob && /\.json$/i.test(this.download)) { simpan(blob, this.download); return; }
     return klik.call(this);
+  };
+})();
+
+
+/* FIX-BAHASA: pilihan bahasa saat pertama kali dibuka */
+(function () {
+  var KUNCI = "simulogic_lang";
+  var D = `Siap — ketuk LIBRARY untuk menambah komponen=Ready — tap LIBRARY to add components
+KABEL=WIRE
+MENU SKEMA=SCHEMATIC MENU
+Simpan Skema ke Daftar=Save to List
+Simpan Skema (JSON)=Save Schematic (JSON)
+Muat File Skema (JSON)=Load Schematic File (JSON)
+Muat Skema Terakhir (Lokal)=Load Last Schematic (Local)
+Muat Contoh Rangkaian Awal=Load Example Circuit
+Hapus Semua Kabel=Delete All Wires
+Bersihkan Kanvas=Clear Canvas
+DAFTAR SKEMA TERSIMPAN=SAVED SCHEMATICS
+LIBRARY KOMPONEN=COMPONENT LIBRARY
+⚡ Sumber & Proteksi=⚡ Sources & Protection
+Sumber 1 Phase (L1)=1-Phase Source (L1)
+Sumber 3 Phase (R, S, T)=3-Phase Source (R, S, T)
+Netral (N)=Neutral (N)
+🧲 Coil & Timer=🧲 Coils & Timers
+Koil Kontaktor (A1-A2)=Contactor Coil (A1-A2)
+🔘 Kontak NO/NC & Tombol=🔘 NO/NC Contacts & Buttons
+Kontak Bantu Timer NO (57-58)=Timer Aux Contact NO (57-58)
+Kontak Bantu Timer NC (55-56)=Timer Aux Contact NC (55-56)
+Kontak Utama Kontaktor 3P (1-2, 3-4, 5-6)=3P Contactor Main Contacts (1-2, 3-4, 5-6)
+Kontak Bantu Kontaktor NO (13-14)=Contactor Aux NO (13-14)
+Kontak Bantu Kontaktor NO (23-24)=Contactor Aux NO (23-24)
+Kontak Bantu Kontaktor NO (33-34)=Contactor Aux NO (33-34)
+Kontak Bantu Kontaktor NO (43-44)=Contactor Aux NO (43-44)
+Kontak Bantu Kontaktor NC (21-22)=Contactor Aux NC (21-22)
+Kontak Bantu Kontaktor NC (31-32)=Contactor Aux NC (31-32)
+Kontak Bantu Kontaktor NC (41-42)=Contactor Aux NC (41-42)
+Motor 3 Phase / Motor Biasa=Standard 3-Phase Motor
+Bel Listrik 1 Phase=1-Phase Electric Bell
+💡 Lampu Indikator=💡 Indicator Lamps
+Lampu Indikator (Hijau)=Indicator Lamp (Green)
+Lampu Indikator (Merah)=Indicator Lamp (Red)
+Lampu Indikator (Kuning)=Indicator Lamp (Yellow)
+Lampu Indikator=Indicator Lamp
+Hijau=Green
+Merah=Red
+Kuning=Yellow
+Biru=Blue
+Simpan=Save
+Hapus=Delete
+Hapus Kabel=Delete Wire
+Simpan JSON=Save JSON
+Buka JSON=Open JSON
+Perkecil=Zoom out
+Perbesar=Zoom in
+Label / Tag (mis. -K1)=Label / Tag (e.g. -K1)
+Atas (13)=Top (13)
+Bawah (14)=Bottom (14)
+Nomor terminal atas=Top terminal number
+Nomor terminal bawah=Bottom terminal number
+Waktu (detik)=Time (seconds)
+waktu timer (detik)=timer time (seconds)
+Nama file JSON (mis. rangkaian-dol)=JSON file name (e.g. dol-circuit)`;
+  var AWAL = `Kabel dihapus=Wire deleted
+Asal kabel: =Wire from: 
+Terhubung manual: =Connected: 
+Kutub asal dan tujuan sama=Same terminal selected
+Menekan: =Pressing: 
+Terpilih: =Selected: 
+Menggeser jalur kabel (kedua ujung tetap menempel)=Moving wire path (both ends stay connected)
+Tersimpan ke daftar: =Saved to list: 
+Tersimpan ke lokal=Saved locally
+Tersimpan di =Saved to 
+Tersimpan: =Saved: 
+Komponen dihapus=Component deleted
+Ditambahkan: =Added: 
+Semua kabel dihapus=All wires deleted
+Kanvas dikosongkan=Canvas cleared
+Skema direset ke awal=Schematic reset
+Penyimpanan dibatalkan=Save cancelled
+Beri nama file skema=Name the schematic file
+Simpan skema ke daftar dengan nama:=Save to list as:
+Hapus skema =Delete schematic 
+Nama baru skema:=New schematic name:
+File JSON tidak valid=Invalid JSON file
+GAGAL menyimpan file: =FAILED to save file: `;
+  function pisah(t) { return t.split("\n").map(function (b) { var i = b.indexOf("="); return [b.slice(0, i), b.slice(i + 1)]; }); }
+  var peta = new Map(pisah(D)), awal = pisah(AWAL);
+  function tr(s) {
+    var k = String(s).trim();
+    if (peta.has(k)) return String(s).replace(k, peta.get(k));
+    for (var i = 0; i < awal.length; i++) if (k.indexOf(awal[i][0]) === 0) return String(s).replace(awal[i][0], awal[i][1]);
+    return s;
+  }
+  function telusuri(n) {
+    if (n.nodeType === 3) { var b = tr(n.nodeValue); if (b !== n.nodeValue) n.nodeValue = b; return; }
+    if (n.nodeType !== 1 || /^(SCRIPT|STYLE|TEXTAREA)$/.test(n.tagName)) return;
+    ["placeholder", "title", "aria-label"].forEach(function (a) {
+      var v = n.getAttribute(a);
+      if (v && tr(v) !== v) n.setAttribute(a, tr(v));
+    });
+    n.childNodes.forEach(telusuri);
+  }
+  function inggris() {
+    document.documentElement.lang = "en";
+    telusuri(document.body);
+    new MutationObserver(function (ms) {
+      ms.forEach(function (m) {
+        if (m.type === "characterData") telusuri(m.target);
+        else m.addedNodes.forEach(telusuri);
+      });
+    }).observe(document.body, { subtree: true, childList: true, characterData: true });
+    ["alert", "confirm", "prompt"].forEach(function (f) {
+      var asli = window[f].bind(window);
+      window[f] = function (p, d) { return f === "prompt" ? asli(tr(p), d) : asli(tr(p)); };
+    });
+  }
+  function tanya() {
+    var lama = null;
+    try { lama = localStorage.getItem(KUNCI); } catch (x) {}
+    var pilih = lama || "id";
+    var l = document.createElement("div");
+    l.style.cssText = "position:fixed;inset:0;z-index:99999;background:#0f1512;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;font:16px sans-serif;color:#fff";
+    l.innerHTML = '<b>Pilih Bahasa / Choose Language</b><button data-l="en">English</button><button data-l="id">Indonesia</button><button data-ok>OK</button>';
+    var tombol = l.querySelectorAll("button");
+    function cat() {
+      tombol.forEach(function (b) {
+        var aktif = b.dataset.l === pilih || b.hasAttribute("data-ok");
+        b.style.cssText = "width:220px;padding:14px;border-radius:10px;font-size:16px;color:#fff;border:2px solid " + (aktif ? "#4be07a" : "#44524b") + ";background:" + (aktif ? "#1f4d33" : "#1c2521");
+      });
+    }
+    l.onclick = function (e) {
+      var b = e.target.closest("button");
+      if (!b) return;
+      if (b.dataset.l) { pilih = b.dataset.l; cat(); return; }
+      if (lama === pilih) { l.remove(); return; }
+      if (lama && !confirm("Aplikasi akan dimuat ulang, gambar yang belum disimpan bisa hilang. Lanjut? / The app will reload and unsaved work may be lost. Continue?")) return;
+      try { localStorage.setItem(KUNCI, pilih); } catch (x) {}
+      l.remove();
+      if (lama) { location.reload(); return; }
+      if (pilih === "en") inggris();
+    };
+    cat();
+    document.body.appendChild(l);
+  }
+  function mulai() {
+    var b = null;
+    try { b = localStorage.getItem(KUNCI); } catch (x) {}
+    var acuan = Array.from(document.querySelectorAll("button")).find(function (t) { return t.textContent.trim() === "Bersihkan Kanvas"; });
+    if (acuan) {
+      var tb = acuan.cloneNode(false);
+      tb.removeAttribute("id");
+      tb.type = "button";
+      tb.textContent = "🌐 Bahasa / Language";
+      tb.onclick = tanya;
+      acuan.after(tb);
+    }
+    if (b === "en") inggris(); else if (b !== "id") tanya();
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", mulai); else mulai();
+})();
+
+
+/* FIX-KORSLETING: L1/R/S/T/N bertemu tanpa beban -> kabel ungu, simulasi trip sampai STOP */
+(function () {
+  var asli = evaluateCircuit, trip = null;
+  function cari(h) {
+    var induk = new Map();
+    function akar(k) { while (induk.has(k)) k = induk.get(k); return k; }
+    function gabung(a, b) { a = akar(a); b = akar(b); if (a !== b) induk.set(a, b); }
+    function kunci(id, port, ln) { return typeof ln === "number" ? id + ":" + ln + ":" + port : id + ":" + port; }
+    function ujung(c) {
+      return [kunci(c.from, c.fromPort || "bot", c.fromLane !== undefined ? c.fromLane : c.lane),
+              kunci(c.to, c.toPort || "top", c.toLane !== undefined ? c.toLane : c.lane)];
+    }
+    state.connections.forEach(function (c) { var u = ujung(c); gabung(u[0], u[1]); });
+    state.components.forEach(function (c) {
+      if (c.type === "SOURCE_L1" || c.type === "SINK_N") return gabung(kunci(c.id, "top"), kunci(c.id, "bot"));
+      if (c.type === "SOURCE_3P" || isLoadComponent(c) || !isContactClosed(c, h.energizedTags, h.activeTimers)) return;
+      [undefined, 0, 1, 2].forEach(function (ln) { gabung(kunci(c.id, "top", ln), kunci(c.id, "bot", ln)); });
+    });
+    var jaring = new Map();
+    function sumber(k, nama) {
+      var r = akar(k);
+      if (!jaring.has(r)) jaring.set(r, new Set());
+      jaring.get(r).add(nama);
+    }
+    state.components.forEach(function (c) {
+      if (c.type === "SOURCE_L1") sumber(kunci(c.id, "bot"), "L1");
+      if (c.type === "SINK_N") sumber(kunci(c.id, "top"), "N");
+      if (c.type === "SOURCE_3P") ["R", "S", "T"].forEach(function (n, i) { sumber(kunci(c.id, "bot", i), n); });
+      if (c.type === "AKI") { sumber(kunci(c.id, "top"), "DC+"); sumber(kunci(c.id, "bot"), "DC−"); }
+    });
+    function dc(n) { return n.indexOf("DC") === 0; }
+    function campur(l) { return l.some(dc) && l.some(function (n) { return !dc(n); }); }
+    var rusak = new Set(), kena = new Set(), nama = [], acdc = false;
+    jaring.forEach(function (isi, r) {
+      if (isi.size < 2) return;
+      kena.add(r);
+      nama.push(Array.from(isi).join(" – "));
+      if (campur(Array.from(isi))) acdc = true;
+    });
+    state.components.forEach(function (c) {
+      if (!isLoadComponent(c)) return;
+      var akarnya = [], isi = [];
+      ["top", "bot"].forEach(function (p) {
+        [undefined, 0, 1, 2].forEach(function (ln) {
+          var r = akar(kunci(c.id, p, ln));
+          if (jaring.has(r)) { akarnya.push(r); isi = isi.concat(Array.from(jaring.get(r))); }
+        });
+      });
+      var ac = new Set(isi.filter(function (n) { return !dc(n); }));
+      if (!campur(isi) && !(/12V|relay/i.test(c.label) && ac.size > 1)) return;
+      acdc = true;
+      rusak.add(c.id);
+      akarnya.forEach(function (r) { kena.add(r); });
+      nama.push(c.label);
+    });
+    if (!kena.size) return null;
+    if (acdc) state.components.forEach(function (c) {
+      if (!isLoadComponent(c)) return;
+      ["top", "bot"].forEach(function (p) {
+        [undefined, 0, 1, 2].forEach(function (ln) { if (kena.has(akar(kunci(c.id, p, ln)))) rusak.add(c.id); });
+      });
+    });
+    var kabel = new Set();
+    state.connections.forEach(function (c, i) { if (kena.has(akar(ujung(c)[0]))) kabel.add(i); });
+    return { kabel: kabel, nama: nama.join(", "), acdc: acdc, rusak: acdc ? rusak : new Set() };
+  }
+  var gambar = drawComponent;
+  drawComponent = function (c) {
+    gambar.apply(this, arguments);
+    if (!window.__rusak || !window.__rusak.has(c.id)) return;
+    var p = toScreen(c.x + (c.w || 36) / 2, c.y + (c.h || 52) / 2), d = 14 * zoom;
+    ctx.save();
+    ctx.strokeStyle = "#ff1f1f";
+    ctx.lineWidth = Math.max(3, 4 * zoom);
+    ctx.beginPath();
+    ctx.moveTo(p[0] - d, p[1] - d); ctx.lineTo(p[0] + d, p[1] + d);
+    ctx.moveTo(p[0] + d, p[1] - d); ctx.lineTo(p[0] - d, p[1] + d);
+    ctx.stroke();
+    ctx.restore();
+  };
+  evaluateCircuit = function () {
+    var h = asli();
+    if (!isPlaying) { trip = null; window.__korslet = window.__rusak = null; return h; }
+    if (!trip) trip = cari(h);
+    window.__korslet = trip && trip.kabel;
+    window.__rusak = trip && trip.rusak;
+    window.__acdc = trip && trip.acdc;
+    if (trip) {
+      state.components.forEach(function (c) {
+        c.energized = false; c.hasPhase = false; c.timerInput = false; c.starDeltaMode = null;
+      });
+      h.liveConnections.clear();
+      h.neutralConnections.clear();
+      h.energizedTags = new Set();
+      h.activeTimers = new Set();
+      if (typeof k1Latched !== "undefined") k1Latched = false;
+      var en = false;
+      try { en = localStorage.getItem("simulogic_lang") === "en"; } catch (e) {}
+      setStatus((trip.acdc ? (en ? "⚠ DANGER, DC connected to AC: " : "⚠ BAHAYA, DC tersambung ke AC: ") : (en ? "⚡ SHORT CIRCUIT: " : "⚡ KORSLETING: ")) + trip.nama + (en ? " (press STOP)" : " (tekan STOP)"));
+    }
+    return h;
+  };
+})();
+
+
+/* FIX-12V: koil relay dan kontak bantunya ditambahkan terpisah */
+document.addEventListener("click", function (e) {
+  var tb = e.target.closest && e.target.closest("[data-relay]");
+  if (!tb) return;
+  var type = tb.getAttribute("data-relay");
+  var terakhir = 0;
+  state.components.forEach(function (c) {
+    var m = c.type === "COIL" && /^KA(\d+)$/.exec(extractTag(c.label));
+    if (m) terakhir = Math.max(terakhir, Number(m[1]));
+  });
+  var koil = type === "COIL";
+  var n = koil ? terakhir + 1 : Math.max(terakhir, 1);
+  var pin = { COIL: ["A1", "A2"], NO: ["1", "3"], NC: ["1", "4"] }[type];
+  pushHistory();
+  var c = { id: nextId(type), type: type, label: "Relay", pinTop: pin[0], pinBot: pin[1],
+    x: 200, y: 220, w: 36, h: koil ? 54 : 52, active: false, energized: false, delay: 3, elapsed: 0, timerDone: false };
+  state.components.push(c);
+  selectComponent(c);
+  var panel = document.getElementById("library-panel");
+  if (panel) panel.classList.add("hidden");
+  setStatus("Ditambahkan: " + c.label);
+});
+
+/* TAG-RELAY: "Relay 1" di koil dan kontak = relay yang sama */
+(function () {
+  var asli = extractTag;
+  extractTag = function (label) {
+    var m = /^\s*relay\s*(\d*)/i.exec(label || "");
+    return m ? "RELAY" + m[1] : asli.apply(this, arguments);
   };
 })();

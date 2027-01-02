@@ -51,6 +51,8 @@
           <div class="lib-group-items">
             <button data-type="SOURCE_L1" data-label="L1">Sumber 1 Phase (L1)</button>
             <button data-type="SOURCE_3P" data-label="R-S-T">Sumber 3 Phase (R, S, T)</button>
+            <button data-type="LAMP" data-label="LAMPU -H 12V" data-color="#ffd166">Lampu DC 12V</button>
+            <button data-type="AKI" data-label="AKI" data-pin-top="+" data-pin-bot="−">Aki 12V DC (+ −)</button>
             <button data-type="SINK_N" data-label="N">Netral (N)</button>
             <button data-type="MCB_1P" data-label="MCB 1P -F">MCB 1 Phase (1-2)</button>
             <button data-type="MCB_3P" data-label="MCB 3P -Q">MCB 3 Phase (R S T)</button>
@@ -64,6 +66,7 @@
           <summary>🧲 Coil &amp; Timer</summary>
           <div class="lib-group-items">
             <button data-type="COIL" data-label="-K">Koil Kontaktor (A1-A2)</button>
+            <button data-relay="COIL">Koil Relay 12V (A1-A2)</button>
             <button data-type="TIMER_TON" data-label="TON -T" data-delay="3">Timer Coil On-Delay (TON)</button>
             <button data-type="TIMER_TOFF" data-label="TOFF -T" data-delay="3">Timer Coil Off-Delay (TOFF)</button>
           </div>
@@ -86,6 +89,8 @@
             <button data-type="NC" data-label="KONTAK NC -K" data-pin-top="21" data-pin-bot="22">Kontak Bantu Kontaktor NC (21-22)</button>
             <button data-type="NC" data-label="KONTAK NC -K" data-pin-top="31" data-pin-bot="32">Kontak Bantu Kontaktor NC (31-32)</button>
             <button data-type="NC" data-label="KONTAK NC -K" data-pin-top="41" data-pin-bot="42">Kontak Bantu Kontaktor NC (41-42)</button>
+            <button data-relay="NO">Kontak Relay NO (1-3)</button>
+            <button data-relay="NC">Kontak Relay NC (1-4)</button>
           </div>
         </details>
 
@@ -157,7 +162,7 @@
     </section>
   </div>
 
-  <script src="simulator.js?v=20261124-1500"></script>
+  <script src="simulator.js?v=relay3"></script>
 <div id="jsonSaveBar" style="display:flex;gap:8px;align-items:center;padding:8px;flex-wrap:wrap;">
   <input id="saveFilenameInput" type="text" placeholder="Nama file JSON (mis. rangkaian-dol)" style="padding:6px 10px;border-radius:6px;border:1px solid #888;min-width:220px;" />
   <button id="btnSaveJson" type="button" style="padding:6px 12px;border-radius:6px;cursor:pointer;">Simpan JSON</button>
