@@ -2625,3 +2625,40 @@ window.addEventListener('DOMContentLoaded', () => {
     }
   });
 });
+
+
+/* FIX-SIMPAN-APK: di APK, unduhan .json ditulis lewat Capacitor Filesystem */
+(function () {
+  var C = window.Capacitor;
+  if (!C || !C.isNativePlatform || !C.isNativePlatform()) return; // browser: tetap seperti biasa
+  var blobs = new Map();
+  var buat = URL.createObjectURL.bind(URL);
+  URL.createObjectURL = function (obj) {
+    var url = buat(obj);
+    if (obj instanceof Blob) blobs.set(url, obj);
+    return url;
+  };
+  async function simpan(blob, nama) {
+    try {
+      var FS = C.Plugins.Filesystem;
+      var izin = await FS.requestPermissions();
+      if (izin.publicStorage === "denied") throw new Error("izin penyimpanan ditolak");
+      await FS.writeFile({
+        path: "SimuRelay/" + nama.replace(/[\\/:*?"<>|]/g, "_"),
+        data: await blob.text(),
+        directory: "DOCUMENTS",
+        encoding: "utf8",
+        recursive: true
+      });
+      alert("Tersimpan di Documents/SimuRelay/" + nama);
+    } catch (e) {
+      alert("GAGAL menyimpan file: " + (e && e.message ? e.message : e));
+    }
+  }
+  var klik = HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function () {
+    var blob = blobs.get(this.href);
+    if (blob && /\.json$/i.test(this.download)) { simpan(blob, this.download); return; }
+    return klik.call(this);
+  };
+})();
